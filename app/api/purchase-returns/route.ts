@@ -1,29 +1,24 @@
 import { NextResponse } from "next/server";
 import { db } from "@/lib/prisma";
+import { requireSession } from "@/lib/auth";
 import { apiError } from "@/lib/api-error";
-import { requirePermission } from "@/lib/authz";
 import type { Prisma } from "@prisma/client";
 
 export async function GET() {
-  try {
-    await requirePermission("purchaseReturns", "view");
-    const returns = await db.purchaseReturn.findMany({
-      include: {
-        supplier: true,
-        items: { include: { medicine: true, batch: true } },
-      },
-      orderBy: { id: "desc" },
-      take: 200,
-    });
-    return NextResponse.json(returns);
-  } catch (e) {
-    return apiError(e);
-  }
+  const returns = await db.purchaseReturn.findMany({
+    include: {
+      supplier: true,
+      items: { include: { medicine: true, batch: true } },
+    },
+    orderBy: { id: "desc" },
+    take: 200,
+  });
+  return NextResponse.json(returns);
 }
 
 export async function POST(req: Request) {
   try {
-    await requirePermission("purchaseReturns", "add");
+    const session = await requireSession();
     const b = await req.json();
     const items = (b.items ?? []) as { medicineId: number; batchId: number; quantity: number }[];
     if (!items.length) throw new Error("Add at least one item to return");
@@ -49,9 +44,19 @@ export async function POST(req: Request) {
           purchaseRate: batch.purchaseRate,
           amount,
         });
-        await tx.medicineBatch.update({ where: { id: batch.id }, data: { quantity: { decrement: qty } } });
+        const updatedBatch = await tx.medicineBatch.update({ where: { id: batch.id }, data: { quantity: { decrement: qty } } });
         await tx.stockTransaction.create({
-          data: { batchId: batch.id, type: "PURCHASE_RETURN", quantity: -qty, reference: "Purchase Return" },
+          data: {
+            medicineId: Number(line.medicineId),
+            batchId: batch.id,
+            type: "PURCHASE_RETURN",
+            quantity: -qty,
+            quantityOut: qty,
+            balanceAfter: updatedBatch.quantity,
+            reference: "Purchase Return",
+            supplierId: batch.supplierId ?? undefined,
+            userId: session.id,
+          },
         });
       }
 

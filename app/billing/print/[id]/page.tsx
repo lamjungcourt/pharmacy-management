@@ -1,6 +1,5 @@
 "use client";
 import { useEffect, useState, use } from "react";
-import { useLanguage } from "@/lib/i18n";
 
 type SaleItem = {
   id: number;
@@ -20,7 +19,7 @@ type Sale = {
   paid: number;
   change: number;
   paymentMethod: string;
-  customer?: { name: string; phone?: string; address?: string } | null;
+  customer?: { name: string; phone?: string } | null;
   cashier: { name: string };
   items: SaleItem[];
 };
@@ -37,7 +36,6 @@ type Settings = {
 
 export default function PrintInvoice({ params }: { params: Promise<{ id: string }> }) {
   const { id } = use(params);
-  const { t, digits, formatDate } = useLanguage();
   const [sale, setSale] = useState<Sale | null>(null);
   const [settings, setSettings] = useState<Settings | null>(null);
   const [error, setError] = useState("");
@@ -64,13 +62,13 @@ export default function PrintInvoice({ params }: { params: Promise<{ id: string 
   }, [sale]);
 
   if (error) return <section><p className="notice error">{error}</p></section>;
-  if (!sale || !settings) return <section><p>{t("loading")}</p></section>;
+  if (!sale || !settings) return <section><p>Loading invoice…</p></section>;
 
   return (
     <section className="invoiceWrap">
       <div className="noprint invoiceToolbar">
-        <button onClick={() => window.print()}>🖨️ {t("print")}</button>
-        <button className="ghost" onClick={() => window.close()}>{t("close")}</button>
+        <button onClick={() => window.print()}>🖨️ Print</button>
+        <button className="ghost" onClick={() => window.close()}>Close</button>
       </div>
       <div className="invoice">
         <header className="invoiceHead">
@@ -78,29 +76,28 @@ export default function PrintInvoice({ params }: { params: Promise<{ id: string 
             {settings.logoUrl && <img className="invoiceLogo" src={settings.logoUrl} alt={settings.name} />}
             <h1>{settings.name}</h1>
             {settings.address && <p>{settings.address}</p>}
-            {settings.phone && <p>{t("tel")}: {digits(settings.phone)}</p>}
-            {settings.email && <p>{t("email")}: {settings.email}</p>}
-            {settings.panVat && <p>PAN/VAT: {digits(settings.panVat)}</p>}
-            {settings.regNo && <p>{t("regNoLabel")}: {digits(settings.regNo)}</p>}
+            {settings.phone && <p>Tel: {settings.phone}</p>}
+            {settings.email && <p>Email: {settings.email}</p>}
+            {settings.panVat && <p>PAN/VAT: {settings.panVat}</p>}
+            {settings.regNo && <p>Reg. No: {settings.regNo}</p>}
           </div>
           <div className="invoiceMeta">
-            <h2>{t("invoice")}</h2>
-            <p><b>{t("invoiceNoLabel")}:</b> {sale.invoiceNo}</p>
-            <p><b>{t("dateLabel")}:</b> {formatDate(sale.saleDate, true)}</p>
-            <p><b>{t("cashierLabel")}:</b> {sale.cashier.name}</p>
-            {sale.customer && <p><b>{t("customerLabel")}:</b> {sale.customer.name}{sale.customer.phone ? ` (${digits(sale.customer.phone)})` : ""}</p>}
-            {sale.customer?.address && <p><b>{t("address")}:</b> {sale.customer.address}</p>}
+            <h2>Invoice</h2>
+            <p><b>No:</b> {sale.invoiceNo}</p>
+            <p><b>Date:</b> {new Date(sale.saleDate).toLocaleString()}</p>
+            <p><b>Cashier:</b> {sale.cashier.name}</p>
+            {sale.customer && <p><b>Customer:</b> {sale.customer.name}{sale.customer.phone ? ` (${sale.customer.phone})` : ""}</p>}
           </div>
         </header>
         <table>
           <thead>
             <tr>
-              <th>{t("medicine")}</th>
-              <th>{t("batch")}</th>
-              <th>{t("expiry")}</th>
-              <th>{t("qty")}</th>
-              <th>{t("rate")}</th>
-              <th>{t("amount")}</th>
+              <th>Medicine</th>
+              <th>Batch</th>
+              <th>Expiry</th>
+              <th>Qty</th>
+              <th>Rate</th>
+              <th>Amount</th>
             </tr>
           </thead>
           <tbody>
@@ -108,23 +105,23 @@ export default function PrintInvoice({ params }: { params: Promise<{ id: string 
               <tr key={it.id}>
                 <td>{it.medicine.name}</td>
                 <td>{it.batch.batchNumber}</td>
-                <td>{formatDate(it.batch.expiryDate)}</td>
-                <td>{digits(it.quantity)}</td>
-                <td>{digits(it.sellingRate.toFixed(2))}</td>
-                <td>{digits(it.amount.toFixed(2))}</td>
+                <td>{new Date(it.batch.expiryDate).toLocaleDateString()}</td>
+                <td>{it.quantity}</td>
+                <td>{it.sellingRate.toFixed(2)}</td>
+                <td>{it.amount.toFixed(2)}</td>
               </tr>
             ))}
           </tbody>
         </table>
         <div className="invoiceTotals">
-          <p>{t("subtotal")}: Rs. {digits(sale.subtotal.toFixed(2))}</p>
-          <p>{t("discount")}: Rs. {digits(sale.discount.toFixed(2))}</p>
-          <p>{t("vat")}: Rs. {digits(sale.tax.toFixed(2))}</p>
-          <h2>{t("total")}: Rs. {digits(sale.total.toFixed(2))}</h2>
-          <p>{t("paidLabel")} ({sale.paymentMethod}): Rs. {digits(sale.paid.toFixed(2))}</p>
-          <p>{t("changeLabel")}: Rs. {digits(sale.change.toFixed(2))}</p>
+          <p>Subtotal: Rs. {sale.subtotal.toFixed(2)}</p>
+          <p>Discount: Rs. {sale.discount.toFixed(2)}</p>
+          <p>VAT: Rs. {sale.tax.toFixed(2)}</p>
+          <h2>Total: Rs. {sale.total.toFixed(2)}</h2>
+          <p>Paid ({sale.paymentMethod}): Rs. {sale.paid.toFixed(2)}</p>
+          <p>Change: Rs. {sale.change.toFixed(2)}</p>
         </div>
-        <p className="invoiceFooter">{t("thankYouNote")}</p>
+        <p className="invoiceFooter">Thank you for your purchase. Please retain this receipt.</p>
       </div>
     </section>
   );

@@ -14,7 +14,7 @@ A Next.js + TypeScript + PostgreSQL pharmacy management system with login-protec
 - **Sales history** with search and reprint.
 - **Returns** (customer → shop): look up an invoice, return specific line items, stock is restored automatically.
 - **Reports**: a Daily/Monthly **Sales Report** and a Daily/Monthly **Purchase Report**, revenue/profit/discount totals, top-selling medicines, low-stock and expiry reports, supplier/customer due summaries, with a custom date range filter.
-- **Users, Roles & Permissions** (admin-only): the Admin creates/manages users, resets passwords, and decides exactly which modules each normal user can open and what they can do there (View / Add / Edit / Delete). See *Roles & permissions* below.
+- **Users & Roles** (admin-only): the Dashboard's main account is Admin, who can create/manage other users (cashiers or additional admins), reset passwords, and change roles.
 - PostgreSQL relational schema for users, medicines, batches, suppliers, customers, purchases, purchase returns, sales, customer/supplier payments, returns, and stock transactions.
 - Responsive desktop/mobile layout.
 
@@ -25,41 +25,6 @@ A Next.js + TypeScript + PostgreSQL pharmacy management system with login-protec
 - `SupplierPayment` / `CustomerPayment` — payment history logs backing the "Record Payment" actions on the Suppliers and Customers pages.
 - Dashboard and Reports now break sales and purchases down by **Daily** or **Monthly** periods, and surface total dues.
 - Fixed a bug in the old dashboard API that could crash the page (it computed profit from `sale.items` without including that relation in the query).
-
-## Roles & permissions
-
-**Admin** always has full access: every module, user management, shop settings, and all profit/financial figures.
-
-**Normal users** (role "Cashier") only get what an Admin ticks for them under **Users → 🔑 Permissions**:
-
-| Module | View | Add | Edit | Delete |
-|---|---|---|---|---|
-| Dashboard, Sales History, Reports | ✔ | – | – | – |
-| Billing (new sale), Returns, Purchases, Purchase Returns | ✔ | ✔ | – | – |
-| Medicines | ✔ | ✔ | – | ✔ |
-| Stock | ✔ | – | ✔ (adjust stock) | – |
-| Suppliers (Party), Customers | ✔ | ✔ | ✔ (incl. recording payments) | ✔ |
-| **Profit & financial information** | 🔒 Admin-only unless the Admin ticks it | | | |
-
-- *Add / Edit / Delete automatically include View.* Only actions that exist in the app are shown (e.g. there is no "edit medicine" screen yet).
-- **Profit** covers the daily / monthly / yearly profit on the Dashboard, profit in Reports, per-sale buy rates, and stock value at cost. Users who work in **Purchases / Purchase Returns** can see buy rates inside those screens (that's the data they manage) but still not profit totals unless granted.
-- Shared lookups work across modules, e.g. Billing can read the medicine and customer lists, and Purchases can read the supplier list — without being able to open those pages.
-- Accounts created before this update have no saved permissions and get a least-privilege default (Dashboard, Billing, Sales History, Medicines view, Stock view, Customers view/add — **no profit**). Open Users → Permissions to change them.
-
-### How it is enforced
-1. **API** — every route calls `requirePermission()` / `requireAnyPermission()` (`lib/authz.ts`). Permissions are read from the database on every request, so revoking access (or deleting a user) applies immediately, even with a still-valid login cookie.
-2. **Pages** — each module folder has a server `layout.tsx` guard, so typing a URL (or client-side navigation) to a page you're not allowed to open redirects to *Access denied*.
-3. **Data** — profit fields are never sent to unauthorised users (dashboard `financial` block, `totalProfit`/per-period `profit` in reports, and `purchaseRate` in medicine/sales/returns payloads are omitted server-side).
-4. **UI** — menu items and buttons are hidden for convenience only; they are not the security boundary.
-
-### Upgrading an existing install
-```
-npm install
-npx prisma generate
-npm run db:push      # adds one nullable column: User.permissions (no data is changed or lost)
-npm run build && npm start
-```
-Run the permission-logic tests with `npm run test:permissions`.
 
 ## Run locally
 

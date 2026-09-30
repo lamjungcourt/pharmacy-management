@@ -1,31 +1,23 @@
 "use client";
 import { useEffect, useState } from "react";
 import Link from "next/link";
-import { useLanguage } from "@/lib/i18n";
-import { usePermissions } from "@/components/PermissionsProvider";
 
-type Supplier = { id: number; name: string; company?: string; phone?: string; email?: string; address?: string; dueAmount: number };
-type Payment = { id: number; amount: number; receiptNo?: string; paidDate: string; supplier: { id: number; name: string } };
+type Supplier = {
+  id: number; name: string; company?: string; contactPerson?: string; phone?: string; email?: string;
+  address?: string; pan?: string; vatNo?: string; regNo?: string; paymentTerms?: string; dueAmount: number;
+};
 
 export default function SuppliersPage() {
-  const { t, digits, formatDate } = useLanguage();
-  const { can } = usePermissions();
-  const canAdd = can("suppliers", "add");
-  const canEdit = can("suppliers", "edit");
-  const canDelete = can("suppliers", "delete");
   const [rows, setRows] = useState<Supplier[]>([]);
-  const [payments, setPayments] = useState<Payment[]>([]);
   const [q, setQ] = useState("");
-  const [f, setF] = useState({ name: "", company: "", phone: "", email: "", address: "" });
+  const [f, setF] = useState({ name: "", company: "", contactPerson: "", phone: "", email: "", address: "", pan: "", vatNo: "", regNo: "", paymentTerms: "" });
   const [msg, setMsg] = useState("");
 
-  const load = () => fetch("/api/suppliers?q=" + encodeURIComponent(q)).then((r) => (r.ok ? r.json() : [])).then(setRows);
-  const loadPayments = () => fetch("/api/supplier-payments").then((r) => (r.ok ? r.json() : [])).then(setPayments).catch(() => {});
+  const load = () => fetch("/api/suppliers?q=" + encodeURIComponent(q)).then((r) => r.json()).then(setRows);
   useEffect(() => {
     load();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [q]);
-  useEffect(() => { loadPayments(); }, []);
 
   async function add(e: React.FormEvent) {
     e.preventDefault();
@@ -36,102 +28,90 @@ export default function SuppliersPage() {
     });
     const j = await r.json();
     if (!r.ok) {
-      setMsg(j.error ?? t("couldNotAddSupplier"));
+      setMsg(j.error ?? "Could not add supplier");
       return;
     }
-    setF({ name: "", company: "", phone: "", email: "", address: "" });
+    setF({ name: "", company: "", contactPerson: "", phone: "", email: "", address: "", pan: "", vatNo: "", regNo: "", paymentTerms: "" });
     load();
   }
 
-  async function remove(id: number) {
-    if (!confirm(t("confirmDeleteSupplier"))) return;
-    await fetch(`/api/suppliers/${id}`, { method: "DELETE" });
+  async function remove(id: number, name: string) {
+    if (!confirm(`Archive "${name}"? Existing purchase history is always kept; this only stops it from being picked for new purchases.`)) return;
+    const r = await fetch(`/api/suppliers/${id}`, { method: "DELETE" });
+    if (!r.ok) {
+      const j = await r.json().catch(() => ({}));
+      setMsg(j.error ?? "Could not remove supplier");
+      return;
+    }
     load();
   }
 
   async function pay(s: Supplier) {
-    const amountStr = prompt(`${t("cashPaidTo")} ${s.name} (${t("currentDueParen")}: Rs. ${digits(s.dueAmount.toFixed(2))}):`);
+    const amountStr = prompt(`Cash paid to ${s.name} (current due: Rs. ${s.dueAmount.toFixed(2)}):`);
     if (!amountStr) return;
     const amount = Number(amountStr);
     if (!amount || amount <= 0) return;
-    const receiptNo = prompt(t("cashReceiptNo")) || undefined;
     const r = await fetch(`/api/suppliers/${s.id}/pay`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ amount, receiptNo }),
+      body: JSON.stringify({ amount }),
     });
     const j = await r.json();
     if (!r.ok) {
-      setMsg(j.error ?? t("paymentFailed"));
+      setMsg(j.error ?? "Payment failed");
       return;
     }
-    setMsg(`✅ ${t("recordedReceivedFrom")} Rs. ${digits(amount.toFixed(2))} ${t("paidToSuffix")} ${s.name}`);
+    setMsg(`✅ Recorded Rs. ${amount.toFixed(2)} paid to ${s.name}`);
     load();
-    loadPayments();
   }
 
   const totalDue = rows.reduce((s, r) => s + r.dueAmount, 0);
 
   return (
     <section>
-      <h1>{t("suppliersTitle")}</h1>
+      <h1>Suppliers (Party)</h1>
       <div className="cards">
-        <div className="card"><span>📥</span><small>{t("totalDueToSuppliers")}</small><strong>Rs. {digits(totalDue.toFixed(2))}</strong></div>
+        <div className="card"><span>📥</span><small>Total Due to Suppliers</small><strong>Rs. {totalDue.toFixed(2)}</strong></div>
       </div>
       <div className="panel">
-        <input placeholder={t("searchByNameOrCompany")} value={q} onChange={(e) => setQ(e.target.value)} />
-        {canAdd && (
+        <input placeholder="Search by name or company" value={q} onChange={(e) => setQ(e.target.value)} />
         <form className="grid" onSubmit={add}>
-          <input required placeholder={t("name")} value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} />
-          <input placeholder={t("companyLabel")} value={f.company} onChange={(e) => setF({ ...f, company: e.target.value })} />
-          <input placeholder={t("phone")} value={f.phone} onChange={(e) => setF({ ...f, phone: e.target.value })} />
-          <input placeholder={t("emailLabel")} value={f.email} onChange={(e) => setF({ ...f, email: e.target.value })} />
-          <input placeholder={t("address")} value={f.address} onChange={(e) => setF({ ...f, address: e.target.value })} />
-          <button>{t("addSupplierBtn")}</button>
+          <input required placeholder="Name" value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} />
+          <input placeholder="Company" value={f.company} onChange={(e) => setF({ ...f, company: e.target.value })} />
+          <input placeholder="Contact person" value={f.contactPerson} onChange={(e) => setF({ ...f, contactPerson: e.target.value })} />
+          <input placeholder="Phone" value={f.phone} onChange={(e) => setF({ ...f, phone: e.target.value })} />
+          <input placeholder="Email" value={f.email} onChange={(e) => setF({ ...f, email: e.target.value })} />
+          <input placeholder="Address" value={f.address} onChange={(e) => setF({ ...f, address: e.target.value })} />
+          <input placeholder="PAN" value={f.pan} onChange={(e) => setF({ ...f, pan: e.target.value })} />
+          <input placeholder="VAT No." value={f.vatNo} onChange={(e) => setF({ ...f, vatNo: e.target.value })} />
+          <input placeholder="Registration No." value={f.regNo} onChange={(e) => setF({ ...f, regNo: e.target.value })} />
+          <input placeholder="Payment terms (e.g. Net 30)" value={f.paymentTerms} onChange={(e) => setF({ ...f, paymentTerms: e.target.value })} />
+          <button>Add Supplier</button>
         </form>
-        )}
         {msg && <p className="notice">{msg}</p>}
       </div>
       <div className="panel">
         <table>
           <thead>
-            <tr><th>{t("name")}</th><th>{t("companyLabel")}</th><th>{t("phone")}</th><th>{t("emailLabel")}</th><th>{t("dueBaki")}</th><th></th></tr>
+            <tr><th>Name</th><th>Company</th><th>Phone</th><th>Email</th><th>Due (Baki)</th><th></th></tr>
           </thead>
           <tbody>
             {rows.map((s) => (
               <tr key={s.id}>
-                <td>{s.name}</td>
+                <td><Link href={`/suppliers/${s.id}`}>{s.name}</Link></td>
                 <td>{s.company ?? "—"}</td>
                 <td>{s.phone ?? "—"}</td>
                 <td>{s.email ?? "—"}</td>
-                <td>{s.dueAmount > 0 ? <b style={{ color: "#c0392b" }}>Rs. {digits(s.dueAmount.toFixed(2))}</b> : s.dueAmount < 0 ? <b style={{ color: "#27ae60" }}>{t("creditLabel")} Rs. {digits(Math.abs(s.dueAmount).toFixed(2))}</b> : `Rs. ${digits("0.00")}`}</td>
+                <td>{s.dueAmount > 0 ? <b style={{ color: "#c0392b" }}>Rs. {s.dueAmount.toFixed(2)}</b> : s.dueAmount < 0 ? <b style={{ color: "#27ae60" }}>Credit Rs. {Math.abs(s.dueAmount).toFixed(2)}</b> : "Rs. 0.00"}</td>
                 <td className="rowActions">
-                  {canEdit && s.dueAmount > 0 && <button className="ghost" onClick={() => pay(s)}>{t("payBtn")}</button>}
-                  {canDelete && <button className="ghost danger" onClick={() => remove(s.id)}>{t("delete")}</button>}
+                  {s.dueAmount > 0 && <button className="ghost" onClick={() => pay(s)}>Pay</button>}
+                  <Link href={`/suppliers/${s.id}`} className="ghost" style={{ padding: "7px 10px", fontSize: 13, borderRadius: 8, textDecoration: "none" }}>View</Link>
+                  <button className="ghost danger" onClick={() => remove(s.id, s.name)}>Remove</button>
                 </td>
               </tr>
             ))}
           </tbody>
         </table>
-      </div>
-      <div className="panel">
-        <h2>{t("partyReceipts")}</h2>
-        <table>
-          <thead>
-            <tr><th>{t("dateCol")}</th><th>{t("partyName")}</th><th>{t("cashReceiptNo")}</th><th>{t("totalAmount")}</th></tr>
-          </thead>
-          <tbody>
-            {payments.map((p) => (
-              <tr key={p.id}>
-                <td>{formatDate(p.paidDate, true)}</td>
-                <td><Link href="/suppliers">{p.supplier.name}</Link></td>
-                <td>{p.receiptNo ?? "—"}</td>
-                <td>Rs. {digits(p.amount.toFixed(2))}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-        <p className="formActions"><Link href="/">← {t("dashboard")}</Link></p>
       </div>
     </section>
   );

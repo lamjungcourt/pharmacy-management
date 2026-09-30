@@ -1,7 +1,5 @@
 "use client";
 import { useEffect, useMemo, useState } from "react";
-import { useLanguage } from "@/lib/i18n";
-import { usePermissions } from "@/components/PermissionsProvider";
 
 type Batch = { id: number; batchNumber: string; quantity: number; purchaseRate: number; supplier?: { id: number; name: string } | null };
 type Medicine = { id: number; name: string; sku: string; batches: Batch[] };
@@ -13,8 +11,6 @@ type PurchaseReturn = { id: number; returnDate: string; reason?: string; totalAm
 const emptyLine = (): Line => ({ medicineId: "", batchId: "", quantity: "" });
 
 export default function PurchaseReturnsPage() {
-  const { t, digits, formatDate } = useLanguage();
-  const { can } = usePermissions();
   const [meds, setMeds] = useState<Medicine[]>([]);
   const [suppliers, setSuppliers] = useState<Supplier[]>([]);
   const [supplierId, setSupplierId] = useState("");
@@ -23,11 +19,11 @@ export default function PurchaseReturnsPage() {
   const [returns, setReturns] = useState<PurchaseReturn[]>([]);
   const [msg, setMsg] = useState("");
 
-  const load = () => fetch("/api/purchase-returns").then((r) => (r.ok ? r.json() : [])).then(setReturns);
+  const load = () => fetch("/api/purchase-returns").then((r) => r.json()).then(setReturns);
 
   useEffect(() => {
-    fetch("/api/medicines").then((r) => (r.ok ? r.json() : [])).then(setMeds);
-    fetch("/api/suppliers").then((r) => (r.ok ? r.json() : [])).then(setSuppliers);
+    fetch("/api/medicines").then((r) => r.json()).then(setMeds);
+    fetch("/api/suppliers").then((r) => r.json()).then(setSuppliers);
     load();
   }, []);
 
@@ -57,7 +53,7 @@ export default function PurchaseReturnsPage() {
     setMsg("");
     const items = lines.filter((l) => l.medicineId && l.batchId && l.quantity);
     if (!items.length) {
-      setMsg(t("addAtLeastOneItemReturn"));
+      setMsg("Add at least one item to return");
       return;
     }
     const r = await fetch("/api/purchase-returns", {
@@ -71,10 +67,10 @@ export default function PurchaseReturnsPage() {
     });
     const j = await r.json();
     if (!r.ok) {
-      setMsg(j.error ?? t("returnFailed"));
+      setMsg(j.error ?? "Return failed");
       return;
     }
-    setMsg(t("returnRecordedSupplier"));
+    setMsg("✅ Return recorded, stock reduced, and supplier due adjusted");
     setLines([emptyLine()]);
     setReason("");
     fetch("/api/medicines").then((res) => res.json()).then(setMeds);
@@ -83,29 +79,28 @@ export default function PurchaseReturnsPage() {
 
   return (
     <section>
-      <h1>{t("purchaseReturnsToSupplier")}</h1>
-      {can("purchaseReturns", "add") && (
+      <h1>Purchase Returns (to Supplier)</h1>
       <div className="panel">
-        <h2>{t("returnStockToSupplier")}</h2>
+        <h2>Return stock to supplier</h2>
         <form onSubmit={submit}>
           <div className="grid" style={{ gridTemplateColumns: "1fr 1fr" }}>
             <label>
-              {t("supplierOptionalFilter")}
+              Supplier (Party) — optional filter
               <select value={supplierId} onChange={(e) => setSupplierId(e.target.value)}>
-                <option value="">{t("anyOption")}</option>
+                <option value="">— Any —</option>
                 {suppliers.map((s) => (
                   <option key={s.id} value={s.id}>{s.name}</option>
                 ))}
               </select>
             </label>
             <label>
-              {t("reasonCol")}
-              <input placeholder={t("reasonPlaceholderExample")} value={reason} onChange={(e) => setReason(e.target.value)} />
+              Reason
+              <input placeholder="e.g. Damaged, wrong item, near expiry" value={reason} onChange={(e) => setReason(e.target.value)} />
             </label>
           </div>
           <table>
             <thead>
-              <tr><th>{t("medicine")}</th><th>{t("batch")}</th><th>{t("availableCol")}</th><th>{t("returnQtyCol")}</th></tr>
+              <tr><th>Medicine</th><th>Batch</th><th>Available</th><th>Return Qty</th></tr>
             </thead>
             <tbody>
               {lines.map((l, i) => {
@@ -115,7 +110,7 @@ export default function PurchaseReturnsPage() {
                   <tr key={i}>
                     <td>
                       <select value={l.medicineId} onChange={(e) => updateLine(i, { medicineId: e.target.value, batchId: "" })}>
-                        <option value="">{t("selectEllipsis")}</option>
+                        <option value="">Select…</option>
                         {medicinesForSupplier.map((m) => (
                           <option key={m.id} value={m.id}>{m.name} ({m.sku})</option>
                         ))}
@@ -123,7 +118,7 @@ export default function PurchaseReturnsPage() {
                     </td>
                     <td>
                       <select value={l.batchId} onChange={(e) => updateLine(i, { batchId: e.target.value })} disabled={!l.medicineId}>
-                        <option value="">{t("selectEllipsis")}</option>
+                        <option value="">Select…</option>
                         {batches.map((b) => (
                           <option key={b.id} value={b.id}>
                             {b.batchNumber} {b.supplier ? `— ${b.supplier.name}` : ""}
@@ -131,7 +126,7 @@ export default function PurchaseReturnsPage() {
                         ))}
                       </select>
                     </td>
-                    <td>{chosen ? digits(chosen.quantity) : "—"}</td>
+                    <td>{chosen ? chosen.quantity : "—"}</td>
                     <td><input className="qty" type="number" min="1" max={chosen?.quantity} value={l.quantity} onChange={(e) => updateLine(i, { quantity: e.target.value })} /></td>
                   </tr>
                 );
@@ -139,27 +134,26 @@ export default function PurchaseReturnsPage() {
             </tbody>
           </table>
           <div className="formActions">
-            <button type="button" className="ghost" onClick={() => setLines([...lines, emptyLine()])}>{t("addLine")}</button>
-            <button type="submit">{t("saveReturn")}</button>
+            <button type="button" className="ghost" onClick={() => setLines([...lines, emptyLine()])}>+ Add line</button>
+            <button type="submit">Save Return</button>
           </div>
           {msg && <p className="notice">{msg}</p>}
         </form>
       </div>
-      )}
       <div className="panel">
-        <h2>{t("recentPurchaseReturns")}</h2>
+        <h2>Recent purchase returns</h2>
         <table>
           <thead>
-            <tr><th>{t("dateCol")}</th><th>{t("supplierCol")}</th><th>{t("itemsColShort")}</th><th>{t("reasonCol")}</th><th>{t("total")}</th></tr>
+            <tr><th>Date</th><th>Supplier</th><th>Items</th><th>Reason</th><th>Total</th></tr>
           </thead>
           <tbody>
             {returns.map((r) => (
               <tr key={r.id}>
-                <td>{formatDate(r.returnDate, true)}</td>
+                <td>{new Date(r.returnDate).toLocaleString()}</td>
                 <td>{r.supplier?.name ?? "—"}</td>
                 <td>{r.items.map((it) => `${it.medicine.name} (${it.batch.batchNumber}) ×${it.quantity}`).join(", ")}</td>
                 <td>{r.reason ?? "—"}</td>
-                <td>Rs. {digits(r.totalAmount.toFixed(2))}</td>
+                <td>Rs. {r.totalAmount.toFixed(2)}</td>
               </tr>
             ))}
           </tbody>

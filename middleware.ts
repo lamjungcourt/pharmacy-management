@@ -26,16 +26,21 @@ export async function middleware(req: NextRequest) {
     return NextResponse.redirect(loginUrl);
   }
 
-  // Admin-only areas. (Fine-grained per-module permissions are enforced inside each API route and page
-  // layout via lib/authz.ts, because they live in the database and middleware can't query it.)
-  // Reading shop settings (name, logo, VAT rate) is allowed for any signed-in user — the POS needs the VAT rate.
-  const adminOnly = ["/users", "/api/users", "/api/seed", "/settings", "/api/settings"];
-  const isPublicSettingsRead = pathname === "/api/settings" && req.method === "GET";
-  if (
-    !isPublicSettingsRead &&
-    adminOnly.some((p) => pathname === p || pathname.startsWith(p + "/")) &&
-    session.role !== "ADMIN"
-  ) {
+  // Admin-only areas.
+  // Purchases/Suppliers/Purchase-Returns/Reports/Dashboard-stock-value all carry cost
+  // (purchaseRate) or profit figures. Restricting the whole module server-side — not just
+  // hiding it in the UI — is what satisfies "profit information must be admin only" even
+  // against direct API calls, crafted requests, or a modified frontend.
+  const adminOnly = [
+    "/users", "/api/users",
+    "/api/seed",
+    "/settings", "/api/settings",
+    "/purchases", "/api/purchases",
+    "/purchase-returns", "/api/purchase-returns",
+    "/suppliers", "/api/suppliers",
+    "/reports", "/api/reports",
+  ];
+  if (adminOnly.some((p) => pathname === p || pathname.startsWith(p + "/")) && session.role !== "ADMIN") {
     if (pathname.startsWith("/api/")) {
       return NextResponse.json({ error: "Forbidden" }, { status: 403 });
     }

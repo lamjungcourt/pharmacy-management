@@ -1,7 +1,5 @@
 import { NextResponse } from "next/server";
 import { db } from "@/lib/prisma";
-import { apiError } from "@/lib/api-error";
-import { requirePermission, canSeeProfit } from "@/lib/authz";
 
 function periodKey(d: Date, groupBy: "day" | "month" | "year") {
   const y = d.getFullYear();
@@ -13,9 +11,6 @@ function periodKey(d: Date, groupBy: "day" | "month" | "year") {
 }
 
 export async function GET(req: Request) {
-  try {
-  const ctx = await requirePermission("reports", "view");
-  const showProfit = canSeeProfit(ctx.permissions);
   const { searchParams } = new URL(req.url);
   const from = searchParams.get("from");
   const to = searchParams.get("to");
@@ -46,7 +41,7 @@ export async function GET(req: Request) {
   });
 
   const purchases = await db.purchase.findMany({
-    where: { purchaseDate: dateFilter },
+    where: { purchaseDate: dateFilter, status: { not: "CANCELLED" } },
     include: { supplier: true },
   });
 
@@ -127,8 +122,7 @@ export async function GET(req: Request) {
       totalRevenue,
       totalDiscount,
       totalTax,
-      // Profit is only included for users granted the Profit permission (admins always).
-      ...(showProfit ? { totalProfit } : {}),
+      totalProfit,
       purchaseCount: purchases.length,
       totalPurchaseAmount,
       totalPurchasePaid,
@@ -137,9 +131,7 @@ export async function GET(req: Request) {
       totalSupplierDue: supplierDues.reduce((s, x) => s + x.dueAmount, 0),
       totalCustomerDue: customerDues.reduce((s, x) => s + x.dueAmount, 0),
     },
-    salesByPeriod: [...salesByPeriod.values()]
-      .sort((a, b) => a.period.localeCompare(b.period))
-      .map(({ profit, ...row }) => (showProfit ? { ...row, profit } : row)),
+    salesByPeriod: [...salesByPeriod.values()].sort((a, b) => a.period.localeCompare(b.period)),
     purchasesByPeriod: [...purchasesByPeriod.values()].sort((a, b) => a.period.localeCompare(b.period)),
     topMedicines,
     lowStock: lowStock.map((b) => ({ medicine: b.medicine.name, batch: b.batchNumber, quantity: b.quantity, minStock: b.medicine.minStock })),
@@ -148,7 +140,4 @@ export async function GET(req: Request) {
     supplierDues,
     customerDues,
   });
-  } catch (e) {
-    return apiError(e);
-  }
 }

@@ -1,49 +1,65 @@
 "use client";
-import { useEffect, useState } from "react";
-import { useLanguage } from "@/lib/i18n";
-import { usePermissions } from "@/components/PermissionsProvider";
+import { useEffect, useState, Suspense } from "react";
+import Link from "next/link";
+import { useSearchParams } from "next/navigation";
 
 type Medicine = { id: number; name: string; sku: string };
 type Supplier = { id: number; name: string; dueAmount: number };
-type Line = { medicineId: string; batchNumber: string; quantity: string; freeQuantity: string; purchaseRate: string; sellingRate: string; expiryDate: string };
-type PurchaseItem = { id: number; quantity: number; freeQuantity: number; purchaseRate: number; sellingRate: number; amount: number; medicine: { name: string }; batch: { batchNumber: string } };
+type Line = {
+  medicineId: string; batchNumber: string; quantity: string; freeQuantity: string;
+  purchaseRate: string; sellingRate: string; discount: string; vat: string; expiryDate: string;
+};
+type PurchaseItem = { id: number; quantity: number; freeQuantity: number; purchaseRate: number; amount: number; medicine: { name: string }; batch: { batchNumber: string } };
 type Purchase = {
   id: number;
+  invoiceNo?: string | null;
   purchaseDate: string;
   totalAmount: number;
-  discount: number;
-  vatAmount: number;
-  netAmount: number;
   paidAmount: number;
-  supplier?: { id: number; name: string; panVat?: string } | null;
+  status: string;
+  supplier?: { id: number; name: string } | null;
   items: PurchaseItem[];
 };
 
-const emptyLine = (): Line => ({ medicineId: "", batchNumber: "", quantity: "", freeQuantity: "", purchaseRate: "", sellingRate: "", expiryDate: "" });
+const emptyLine = (): Line => ({ medicineId: "", batchNumber: "", quantity: "", freeQuantity: "0", purchaseRate: "", sellingRate: "", discount: "0", vat: "0", expiryDate: "" });
 
-export default function PurchasesPage() {
-  const { t, digits, formatDate } = useLanguage();
-  const { can } = usePermissions();
+function PurchasesPageInner() {
   const [meds, setMeds] = useState<Medicine[]>([]);
   const [suppliers, setSuppliers] = useState<Supplier[]>([]);
   const [supplierId, setSupplierId] = useState("");
   const [newSupplierName, setNewSupplierName] = useState("");
   const [addingSupplier, setAddingSupplier] = useState(false);
+  const [invoiceNo, setInvoiceNo] = useState("");
+  const [purchaseDate, setPurchaseDate] = useState(() => new Date().toISOString().slice(0, 10));
   const [paymentType, setPaymentType] = useState<"CASH" | "CREDIT">("CASH");
+  const [paidDate, setPaidDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [creditDueDate, setCreditDueDate] = useState("");
+  const [invoiceFileUrl, setInvoiceFileUrl] = useState("");
+  const [invoiceFileName, setInvoiceFileName] = useState("");
+  const [fileMsg, setFileMsg] = useState("");
+  const searchParams = useSearchParams();
   const [lines, setLines] = useState<Line[]>([emptyLine()]);
   const [paidAmount, setPaidAmount] = useState("");
-  const [discount, setDiscount] = useState("");
-  const [vatRate, setVatRate] = useState("");
   const [purchases, setPurchases] = useState<Purchase[]>([]);
   const [msg, setMsg] = useState("");
 
-  const load = () => fetch("/api/purchases").then((r) => (r.ok ? r.json() : [])).then(setPurchases);
-  const loadSuppliers = () => fetch("/api/suppliers").then((r) => (r.ok ? r.json() : [])).then(setSuppliers);
+  const load = () => fetch("/api/purchases").then((r) => r.json()).then(setPurchases);
+  const loadSuppliers = () => fetch("/api/suppliers").then((r) => r.json()).then(setSuppliers);
 
   useEffect(() => {
-    fetch("/api/medicines").then((r) => (r.ok ? r.json() : [])).then((m) => setMeds(m.map((x: any) => ({ id: x.id, name: x.name, sku: x.sku }))));
+    fetch("/api/medicines").then((r) => r.json()).then((m) => {
+      const list = m.map((x: any) => ({ id: x.id, name: x.name, sku: x.sku }));
+      setMeds(list);
+      const medicineId = searchParams.get("medicineId");
+      if (medicineId && list.some((x: Medicine) => String(x.id) === medicineId)) {
+        setLines((prev) => (prev.length === 1 && !prev[0].medicineId ? [{ ...emptyLine(), medicineId }] : prev));
+      }
+    });
     loadSuppliers();
     load();
+    const supplierId = searchParams.get("supplierId");
+    if (supplierId) setSupplierId(supplierId);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   function updateLine(i: number, patch: Partial<Line>) {
@@ -55,7 +71,7 @@ export default function PurchasesPage() {
   function fillSampleLine() {
     setMsg("");
     if (!meds.length) {
-      setMsg(t("noMedicinesYet"));
+      setMsg("No medicines yet — add one on the Medicines page first (it has a 🎲 Fill Sample Medicine button too).");
       return;
     }
     const med = meds[Math.floor(Math.random() * meds.length)];
@@ -72,9 +88,10 @@ export default function PurchasesPage() {
       freeQuantity: "0",
       purchaseRate: String(purchaseRate),
       sellingRate: String(sellingRate),
+      discount: "0",
+      vat: "0",
       expiryDate: exp.toISOString().slice(0, 10),
     };
-    // Fill the first empty line if there is one, otherwise add a new line.
     const emptyIdx = lines.findIndex((l) => !l.medicineId && !l.batchNumber && !l.quantity);
     if (emptyIdx >= 0) {
       updateLine(emptyIdx, sample);
@@ -83,16 +100,12 @@ export default function PurchasesPage() {
     }
   }
 
-  const total = lines.reduce((s, l) => s + (Number(l.quantity) || 0) * (Number(l.purchaseRate) || 0), 0);
-  const round2 = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100;
-  const discountNum = Math.max(0, Number(discount) || 0);
-  const taxable = Math.max(0, round2(total - discountNum));
-  const vatRateNum = Number(vatRate) || 0;
-  const vatAmount = round2((taxable * vatRateNum) / 100);
-  const netTotal = round2(taxable + vatAmount);
-  // In Cash mode the full bill is paid right now; in Credit mode the typed amount is paid and the rest becomes due to the vendor.
-  const effectivePaid = paymentType === "CASH" ? netTotal : Number(paidAmount) || 0;
-  const due = Math.max(0, netTotal - effectivePaid);
+  const subtotal = lines.reduce((s, l) => s + (Number(l.quantity) || 0) * (Number(l.purchaseRate) || 0), 0);
+  const discountTotal = lines.reduce((s, l) => s + (Number(l.discount) || 0), 0);
+  const vatTotal = lines.reduce((s, l) => s + (Number(l.vat) || 0), 0);
+  const total = subtotal - discountTotal + vatTotal;
+  const effectivePaid = paymentType === "CASH" ? total : Number(paidAmount) || 0;
+  const due = Math.max(0, total - effectivePaid);
 
   async function addSupplierInline() {
     const name = newSupplierName.trim();
@@ -105,7 +118,7 @@ export default function PurchasesPage() {
     });
     const j = await r.json();
     if (!r.ok) {
-      setMsg(j.error ?? t("couldNotAddVendor"));
+      setMsg(j.error ?? "Could not add vendor");
       return;
     }
     await loadSuppliers();
@@ -114,16 +127,31 @@ export default function PurchasesPage() {
     setAddingSupplier(false);
   }
 
+  function handleInvoiceFile(file: File | undefined) {
+    setFileMsg("");
+    if (!file) return;
+    if (file.size > 4 * 1024 * 1024) {
+      setFileMsg("File is too large — please attach an image/PDF under 4 MB.");
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      setInvoiceFileUrl(String(reader.result));
+      setInvoiceFileName(file.name);
+    };
+    reader.readAsDataURL(file);
+  }
+
   async function submit(e: React.FormEvent) {
     e.preventDefault();
     setMsg("");
     const items = lines.filter((l) => l.medicineId && l.batchNumber && l.quantity && l.expiryDate);
     if (!items.length) {
-      setMsg(t("addAtLeastOneLine"));
+      setMsg("Add at least one complete line item");
       return;
     }
     if (paymentType === "CREDIT" && !supplierId) {
-      setMsg(t("selectVendorForCredit"));
+      setMsg("Select or add a vendor to record a credit purchase");
       return;
     }
     const r = await fetch("/api/purchases", {
@@ -131,10 +159,14 @@ export default function PurchasesPage() {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         supplierId: supplierId || undefined,
-        discount: discountNum,
-        vatRate: vatRateNum,
-        paidAmount: paymentType === "CASH" ? netTotal : Number(paidAmount) || 0,
+        invoiceNo: invoiceNo || undefined,
+        purchaseDate,
+        paidAmount: paymentType === "CASH" ? total : Number(paidAmount) || 0,
         paymentType,
+        paidDate: paymentType === "CASH" ? paidDate : (Number(paidAmount) || 0) > 0 ? paidDate : undefined,
+        creditDueDate: paymentType === "CREDIT" ? creditDueDate || undefined : undefined,
+        invoiceFileUrl: invoiceFileUrl || undefined,
+        invoiceFileName: invoiceFileName || undefined,
         items: items.map((l) => ({
           medicineId: l.medicineId,
           batchNumber: l.batchNumber,
@@ -142,156 +174,190 @@ export default function PurchasesPage() {
           freeQuantity: l.freeQuantity || 0,
           purchaseRate: l.purchaseRate || 0,
           sellingRate: l.sellingRate || l.purchaseRate || 0,
+          discount: l.discount || 0,
+          vat: l.vat || 0,
           expiryDate: l.expiryDate,
         })),
       }),
     });
     const j = await r.json();
     if (!r.ok) {
-      setMsg(j.error ?? t("purchaseFailed"));
+      setMsg(j.error ?? "Purchase failed");
       return;
     }
-    setMsg(t("purchaseRecorded"));
+    setMsg("✅ Purchase recorded and stock updated");
     setLines([emptyLine()]);
     setPaidAmount("");
-    setDiscount("");
-    setVatRate("");
+    setInvoiceNo("");
     setPaymentType("CASH");
+    setPaidDate(new Date().toISOString().slice(0, 10));
+    setCreditDueDate("");
+    setInvoiceFileUrl("");
+    setInvoiceFileName("");
     load();
     loadSuppliers();
   }
 
   return (
     <section>
-      <h1>{t("purchasesStockIn")}</h1>
-      {can("purchases", "add") && (
+      <h1>Purchases (Stock In)</h1>
       <div className="panel">
-        <h2>{t("recordAPurchase")}</h2>
+        <h2>Record a purchase</h2>
         <form onSubmit={submit}>
-          <div className="grid" style={{ gridTemplateColumns: "1fr 1fr" }}>
+          <div className="grid" style={{ gridTemplateColumns: "1fr 1fr 1fr 1.4fr 1fr" }}>
             <label>
-              {t("vendorParty")}
+              Vendor (Party)
               <select value={supplierId} onChange={(e) => setSupplierId(e.target.value)}>
-                <option value="">{t("noneOption")}</option>
+                <option value="">— None —</option>
                 {suppliers.map((s) => (
                   <option key={s.id} value={s.id}>
                     {s.name}
-                    {s.dueAmount ? ` (${t("dueAmount")} Rs. ${digits(s.dueAmount.toFixed(2))})` : ""}
+                    {s.dueAmount ? ` (Due Rs. ${s.dueAmount.toFixed(2)})` : ""}
                   </option>
                 ))}
               </select>
-              {!can("suppliers", "add") ? null : !addingSupplier ? (
+              {!addingSupplier ? (
                 <button type="button" className="ghost" style={{ marginTop: 6 }} onClick={() => setAddingSupplier(true)}>
-                  {t("addNewVendor")}
+                  + Add new vendor
                 </button>
               ) : (
                 <div style={{ display: "flex", gap: 6, marginTop: 6 }}>
                   <input
                     autoFocus
-                    placeholder={t("newVendorName")}
+                    placeholder="New vendor name"
                     value={newSupplierName}
                     onChange={(e) => setNewSupplierName(e.target.value)}
                     onKeyDown={(e) => e.key === "Enter" && (e.preventDefault(), addSupplierInline())}
                   />
-                  <button type="button" onClick={addSupplierInline}>{t("save")}</button>
-                  <button type="button" className="ghost" onClick={() => { setAddingSupplier(false); setNewSupplierName(""); }}>{t("cancel")}</button>
+                  <button type="button" onClick={addSupplierInline}>Save</button>
+                  <button type="button" className="ghost" onClick={() => { setAddingSupplier(false); setNewSupplierName(""); }}>Cancel</button>
                 </div>
               )}
             </label>
             <label>
-              {t("paymentType")}
+              Invoice No.
+              <input placeholder="e.g. INV-001" value={invoiceNo} onChange={(e) => setInvoiceNo(e.target.value)} />
+            </label>
+            <label>
+              Purchase Date
+              <input type="date" value={purchaseDate} onChange={(e) => setPurchaseDate(e.target.value)} />
+            </label>
+            <label>
+              Payment Type
               <select value={paymentType} onChange={(e) => setPaymentType(e.target.value as "CASH" | "CREDIT")}>
-                <option value="CASH">{t("cashPaidInFull")}</option>
-                <option value="CREDIT">{t("creditPayLater")}</option>
+                <option value="CASH">Cash (paid in full now)</option>
+                <option value="CREDIT">Credit (pay vendor later)</option>
               </select>
-              {paymentType === "CREDIT" && (
-                <input
-                  type="number"
-                  min="0"
-                  placeholder={t("amountPaidNowOptional")}
-                  value={paidAmount}
-                  onChange={(e) => setPaidAmount(e.target.value)}
-                  style={{ marginTop: 6 }}
-                />
+              {paymentType === "CASH" ? (
+                <label style={{ display: "block", marginTop: 6, fontWeight: 400 }}>
+                  Cash paid date
+                  <input type="date" value={paidDate} onChange={(e) => setPaidDate(e.target.value)} />
+                </label>
+              ) : (
+                <>
+                  <input
+                    type="number"
+                    min="0"
+                    placeholder="Amount paid now (optional, 0 if none)"
+                    value={paidAmount}
+                    onChange={(e) => setPaidAmount(e.target.value)}
+                    style={{ marginTop: 6 }}
+                  />
+                  <label style={{ display: "block", marginTop: 6, fontWeight: 400 }}>
+                    {Number(paidAmount) > 0 ? "Date paid so far" : "Credit due date"}
+                    <input type="date" value={paidDate} onChange={(e) => setPaidDate(e.target.value)} />
+                  </label>
+                  <label style={{ display: "block", marginTop: 6, fontWeight: 400 }}>
+                    Credit due date (when vendor must be paid)
+                    <input type="date" value={creditDueDate} onChange={(e) => setCreditDueDate(e.target.value)} />
+                  </label>
+                </>
               )}
+            </label>
+            <label>
+              Attach invoice (photo / PDF)
+              <input type="file" accept="image/*,application/pdf" onChange={(e) => handleInvoiceFile(e.target.files?.[0])} />
+              {invoiceFileName && <span style={{ display: "block", fontSize: 12, marginTop: 4 }}>📎 {invoiceFileName} <button type="button" className="ghost" style={{ padding: "2px 8px", fontSize: 11 }} onClick={() => { setInvoiceFileUrl(""); setInvoiceFileName(""); }}>Remove</button></span>}
+              {fileMsg && <span style={{ display: "block", color: "#c0392b", fontSize: 12 }}>{fileMsg}</span>}
             </label>
           </div>
           <div className="formActions" style={{ marginBottom: 10 }}>
-            <button type="button" className="ghost" onClick={fillSampleLine}>{t("fillSampleLine")}</button>
+            <button type="button" className="ghost" onClick={fillSampleLine}>🎲 Fill Sample Line</button>
           </div>
+          <div style={{ overflowX: "auto" }}>
           <table>
             <thead>
-              <tr><th>{t("productName")}</th><th>{t("batchNo")}</th><th>{t("expiry")}</th><th>{t("qty")}</th><th>{t("freeQuantity")}</th><th>{t("buyRate")}</th><th>{t("mrp")}</th><th>{t("amount")}</th></tr>
+              <tr>
+                <th>Medicine</th><th>Batch #</th><th>Qty</th><th>Free</th><th>Buy rate</th><th>Sell rate</th>
+                <th>Discount</th><th>VAT</th><th>Expiry</th>
+              </tr>
             </thead>
             <tbody>
               {lines.map((l, i) => (
                 <tr key={i}>
                   <td>
                     <select value={l.medicineId} onChange={(e) => updateLine(i, { medicineId: e.target.value })}>
-                      <option value="">{t("selectEllipsis")}</option>
+                      <option value="">Select…</option>
                       {meds.map((m) => (
                         <option key={m.id} value={m.id}>{m.name} ({m.sku})</option>
                       ))}
                     </select>
                   </td>
                   <td><input value={l.batchNumber} onChange={(e) => updateLine(i, { batchNumber: e.target.value })} /></td>
-                  <td><input type="date" value={l.expiryDate} onChange={(e) => updateLine(i, { expiryDate: e.target.value })} /></td>
                   <td><input className="qty" type="number" value={l.quantity} onChange={(e) => updateLine(i, { quantity: e.target.value })} /></td>
                   <td><input className="qty" type="number" value={l.freeQuantity} onChange={(e) => updateLine(i, { freeQuantity: e.target.value })} /></td>
                   <td><input className="qty" type="number" value={l.purchaseRate} onChange={(e) => updateLine(i, { purchaseRate: e.target.value })} /></td>
                   <td><input className="qty" type="number" value={l.sellingRate} onChange={(e) => updateLine(i, { sellingRate: e.target.value })} /></td>
-                  <td>{digits(((Number(l.quantity) || 0) * (Number(l.purchaseRate) || 0)).toFixed(2))}</td>
+                  <td><input className="qty" type="number" value={l.discount} onChange={(e) => updateLine(i, { discount: e.target.value })} /></td>
+                  <td><input className="qty" type="number" value={l.vat} onChange={(e) => updateLine(i, { vat: e.target.value })} /></td>
+                  <td><input type="date" value={l.expiryDate} onChange={(e) => updateLine(i, { expiryDate: e.target.value })} /></td>
                 </tr>
               ))}
             </tbody>
           </table>
-          <div className="grid" style={{ gridTemplateColumns: "1fr 1fr", marginTop: 10 }}>
-            <label>
-              {t("discount")} (Rs.)
-              <input type="number" min="0" placeholder={t("discount")} value={discount} onChange={(e) => setDiscount(e.target.value)} />
-            </label>
-            <label>
-              {t("vat")} (%)
-              <input type="number" min="0" placeholder={t("vat")} value={vatRate} onChange={(e) => setVatRate(e.target.value)} />
-            </label>
           </div>
           <p>
-            {t("billTotal")}: <b>Rs. {digits(total.toFixed(2))}</b> · {t("discount")}: <b>Rs. {digits(discountNum.toFixed(2))}</b> ·{" "}
-            {vatAmount > 0 && <>{t("vat")}: <b>Rs. {digits(vatAmount.toFixed(2))}</b> · </>}
-            {t("netTotal")}: <b>Rs. {digits(netTotal.toFixed(2))}</b> · {t("paidNow")}: <b>Rs. {digits(effectivePaid.toFixed(2))}</b> ·{" "}
-            {supplierId ? <span>{t("willAddToVendorDue")}: <b>Rs. {digits(due.toFixed(2))}</b></span> : <span>{t("selectVendorToTrackDue")}</span>}
+            Subtotal: <b>Rs. {subtotal.toFixed(2)}</b> · Discount: <b>Rs. {discountTotal.toFixed(2)}</b> · VAT: <b>Rs. {vatTotal.toFixed(2)}</b> · Net total: <b>Rs. {total.toFixed(2)}</b> · Paid now: <b>Rs. {effectivePaid.toFixed(2)}</b> ·{" "}
+            {supplierId ? <span>Will add to Vendor due: <b>Rs. {due.toFixed(2)}</b></span> : <span>Select a vendor to track due</span>}
           </p>
           <div className="formActions">
-            <button type="button" className="ghost" onClick={() => setLines([...lines, emptyLine()])}>{t("addLine")}</button>
-            <button type="submit">{t("savePurchase")}</button>
+            <button type="button" className="ghost" onClick={() => setLines([...lines, emptyLine()])}>+ Add line</button>
+            <button type="submit">Save Purchase</button>
           </div>
           {msg && <p className="notice">{msg}</p>}
         </form>
       </div>
-      )}
       <div className="panel">
-        <h2>{t("recentPurchases")}</h2>
+        <h2>Recent purchases</h2>
         <table>
           <thead>
-            <tr><th>{t("dateCol")}</th><th>{t("supplierPartyCol")}</th><th>{t("itemsCol")}</th><th>{t("total")}</th><th>{t("discount")}</th><th>{t("vat")}</th><th>{t("netTotal")}</th><th>{t("paidCol")}</th><th>{t("dueCol")}</th></tr>
+            <tr><th>Date</th><th>Invoice</th><th>Supplier (Party)</th><th>Items</th><th>Total</th><th>Paid</th><th>Due</th><th>Status</th><th></th></tr>
           </thead>
           <tbody>
             {purchases.map((p) => (
               <tr key={p.id}>
-                <td>{formatDate(p.purchaseDate, true)}</td>
-                <td>{p.supplier?.name ?? "—"}{p.supplier?.panVat ? ` (VAT: ${digits(p.supplier.panVat)})` : ""}</td>
-                <td>{p.items.map((it) => `${it.medicine.name} (${it.batch.batchNumber}) ×${it.quantity}${it.freeQuantity ? ` +${it.freeQuantity} free` : ""}`).join(", ")}</td>
-                <td>Rs. {digits(p.totalAmount.toFixed(2))}</td>
-                <td>Rs. {digits(p.discount.toFixed(2))}</td>
-                <td>Rs. {digits(p.vatAmount.toFixed(2))}</td>
-                <td>Rs. {digits(p.netAmount.toFixed(2))}</td>
-                <td>Rs. {digits(p.paidAmount.toFixed(2))}</td>
-                <td>{p.netAmount - p.paidAmount > 0 ? <b style={{ color: "#c0392b" }}>Rs. {digits((p.netAmount - p.paidAmount).toFixed(2))}</b> : "—"}</td>
+                <td>{new Date(p.purchaseDate).toLocaleDateString()}</td>
+                <td>{p.invoiceNo ?? `#${p.id}`}</td>
+                <td>{p.supplier ? <Link href={`/suppliers/${p.supplier.id}`}>{p.supplier.name}</Link> : "—"}</td>
+                <td>{p.items.map((it) => `${it.medicine.name} (${it.batch.batchNumber}) ×${it.quantity}${it.freeQuantity ? `+${it.freeQuantity} free` : ""}`).join(", ")}</td>
+                <td>Rs. {p.totalAmount.toFixed(2)}</td>
+                <td>Rs. {p.paidAmount.toFixed(2)}</td>
+                <td>{p.totalAmount - p.paidAmount > 0 ? <b style={{ color: "#c0392b" }}>Rs. {(p.totalAmount - p.paidAmount).toFixed(2)}</b> : "—"}</td>
+                <td>{p.status}</td>
+                <td><Link href={`/purchases/${p.id}`}>View / Print</Link></td>
               </tr>
             ))}
           </tbody>
         </table>
       </div>
     </section>
+  );
+}
+
+export default function PurchasesPage() {
+  return (
+    <Suspense fallback={<section><p>Loading…</p></section>}>
+      <PurchasesPageInner />
+    </Suspense>
   );
 }

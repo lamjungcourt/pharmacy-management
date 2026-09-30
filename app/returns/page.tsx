@@ -1,7 +1,5 @@
 "use client";
 import { useEffect, useState } from "react";
-import { useLanguage } from "@/lib/i18n";
-import { usePermissions } from "@/components/PermissionsProvider";
 
 type SaleItem = { id: number; quantity: number; sellingRate: number; medicine: { name: string }; batch: { batchNumber: string } };
 type Sale = { id: number; invoiceNo: string; items: SaleItem[] };
@@ -12,8 +10,6 @@ type ReturnRow = {
 };
 
 export default function ReturnsPage() {
-  const { t, digits, formatDate } = useLanguage();
-  const { can } = usePermissions();
   const [invoiceNo, setInvoiceNo] = useState("");
   const [sale, setSale] = useState<Sale | null>(null);
   const [qtys, setQtys] = useState<Record<number, string>>({});
@@ -21,7 +17,7 @@ export default function ReturnsPage() {
   const [msg, setMsg] = useState("");
   const [rows, setRows] = useState<ReturnRow[]>([]);
 
-  const load = () => fetch("/api/returns").then((r) => (r.ok ? r.json() : [])).then(setRows);
+  const load = () => fetch("/api/returns").then((r) => r.json()).then(setRows);
   useEffect(() => {
     load();
   }, []);
@@ -32,7 +28,7 @@ export default function ReturnsPage() {
     const r = await fetch(`/api/sales/${encodeURIComponent(invoiceNo)}`);
     const j = await r.json();
     if (!r.ok) {
-      setMsg(j.error ?? t("invoiceNotFound"));
+      setMsg(j.error ?? "Invoice not found");
       return;
     }
     setSale(j.sale);
@@ -45,7 +41,7 @@ export default function ReturnsPage() {
       .filter(([, v]) => Number(v) > 0)
       .map(([saleItemId, quantity]) => ({ saleItemId: Number(saleItemId), quantity: Number(quantity) }));
     if (!items.length) {
-      setMsg(t("enterReturnQtyForOne"));
+      setMsg("Enter a return quantity for at least one item");
       return;
     }
     const r = await fetch("/api/returns", {
@@ -55,10 +51,10 @@ export default function ReturnsPage() {
     });
     const j = await r.json();
     if (!r.ok) {
-      setMsg(j.error ?? t("returnFailed"));
+      setMsg(j.error ?? "Return failed");
       return;
     }
-    setMsg(t("returnProcessed"));
+    setMsg("✅ Return processed and stock restored");
     setSale(null);
     setInvoiceNo("");
     setReason("");
@@ -67,27 +63,26 @@ export default function ReturnsPage() {
 
   return (
     <section>
-      <h1>{t("returnsTitle")}</h1>
-      {can("returns", "add") && (
+      <h1>Returns</h1>
       <div className="panel">
-        <h2>{t("processAReturn")}</h2>
+        <h2>Process a return</h2>
         <div className="grid" style={{ gridTemplateColumns: "3fr 1fr" }}>
-          <input placeholder={t("invoiceNumberPlaceholder")} value={invoiceNo} onChange={(e) => setInvoiceNo(e.target.value)} />
-          <button onClick={lookup}>{t("findInvoice")}</button>
+          <input placeholder="Invoice number, e.g. INV-00001" value={invoiceNo} onChange={(e) => setInvoiceNo(e.target.value)} />
+          <button onClick={lookup}>Find invoice</button>
         </div>
         {msg && <p className="notice">{msg}</p>}
         {sale && (
           <>
             <table>
               <thead>
-                <tr><th>{t("medicine")}</th><th>{t("batch")}</th><th>{t("soldQty")}</th><th>{t("returnQty")}</th></tr>
+                <tr><th>Medicine</th><th>Batch</th><th>Sold qty</th><th>Return qty</th></tr>
               </thead>
               <tbody>
                 {sale.items.map((it) => (
                   <tr key={it.id}>
                     <td>{it.medicine.name}</td>
                     <td>{it.batch.batchNumber}</td>
-                    <td>{digits(it.quantity)}</td>
+                    <td>{it.quantity}</td>
                     <td>
                       <input
                         className="qty"
@@ -102,25 +97,24 @@ export default function ReturnsPage() {
                 ))}
               </tbody>
             </table>
-            <input placeholder={t("reasonOptional")} value={reason} onChange={(e) => setReason(e.target.value)} />
-            <button onClick={submitReturn}>{t("processReturn")}</button>
+            <input placeholder="Reason (optional)" value={reason} onChange={(e) => setReason(e.target.value)} />
+            <button onClick={submitReturn}>Process Return</button>
           </>
         )}
       </div>
-      )}
       <div className="panel">
-        <h2>{t("recentReturns")}</h2>
+        <h2>Recent returns</h2>
         <table>
           <thead>
-            <tr><th>{t("dateCol")}</th><th>{t("invoice")}</th><th>{t("itemsColShort")}</th><th>{t("amount")}</th><th>{t("reasonCol")}</th></tr>
+            <tr><th>Date</th><th>Invoice</th><th>Items</th><th>Amount</th><th>Reason</th></tr>
           </thead>
           <tbody>
             {rows.map((r) => (
               <tr key={r.id}>
-                <td>{formatDate(r.returnDate, true)}</td>
+                <td>{new Date(r.returnDate).toLocaleString()}</td>
                 <td>{r.sale.invoiceNo}</td>
                 <td>{r.items.map((it) => `${it.saleItem.medicine.name} ×${it.quantity}`).join(", ")}</td>
-                <td>Rs. {digits(r.totalAmount.toFixed(2))}</td>
+                <td>Rs. {r.totalAmount.toFixed(2)}</td>
                 <td>{r.reason ?? "—"}</td>
               </tr>
             ))}

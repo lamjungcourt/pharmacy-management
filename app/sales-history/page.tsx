@@ -1,6 +1,5 @@
 "use client";
 import { useEffect, useState } from "react";
-import { useLanguage } from "@/lib/i18n";
 
 type Sale = {
   id: number; invoiceNo: string; saleDate: string; total: number; paymentMethod: string; cancelled: boolean;
@@ -10,7 +9,6 @@ type Sale = {
 };
 
 export default function SalesHistoryPage() {
-  const { t, digits, formatDate } = useLanguage();
   const [rows, setRows] = useState<Sale[]>([]);
   const [q, setQ] = useState("");
   const [from, setFrom] = useState("");
@@ -33,31 +31,31 @@ export default function SalesHistoryPage() {
 
   return (
     <section>
-      <h1>{t("salesHistoryTitle")}</h1>
+      <h1>Sales History</h1>
       <div className="panel">
         <div className="grid" style={{ gridTemplateColumns: "2fr 1fr 1fr 1fr" }}>
-          <input placeholder={t("searchInvoiceOrCustomer")} value={q} onChange={(e) => setQ(e.target.value)} />
+          <input placeholder="Search invoice # or customer" value={q} onChange={(e) => setQ(e.target.value)} />
           <input type="date" value={from} onChange={(e) => setFrom(e.target.value)} />
           <input type="date" value={to} onChange={(e) => setTo(e.target.value)} />
-          <button onClick={load}>{t("search")}</button>
+          <button onClick={load}>Search</button>
         </div>
-        <p className="notice">{digits(rows.length)} {t("billsWordCount")} · {t("total")}: Rs. {digits(totalRevenue.toFixed(2))}</p>
+        <p className="notice">{rows.length} bill(s) · Total: Rs. {totalRevenue.toFixed(2)}</p>
         <table>
           <thead>
-            <tr><th>{t("invoice")}</th><th>{t("dateCol")}</th><th>{t("customerCol")}</th><th>{t("cashierLabel")}</th><th>{t("itemsColShort")}</th><th>{t("total")}</th><th>{t("paymentCol")}</th><th></th></tr>
+            <tr><th>Invoice</th><th>Date</th><th>Customer</th><th>Cashier</th><th>Items</th><th>Total</th><th>Payment</th><th></th></tr>
           </thead>
           <tbody>
             {rows.map((s) => (
               <tr key={s.id} style={s.cancelled ? { opacity: 0.5 } : undefined}>
                 <td>{s.invoiceNo}</td>
-                <td>{formatDate(s.saleDate, true)}</td>
-                <td>{s.customer?.name ?? t("walkInCustomer")}</td>
+                <td>{new Date(s.saleDate).toLocaleString()}</td>
+                <td>{s.customer?.name ?? "Walk-in"}</td>
                 <td>{s.cashier.name}</td>
-                <td>{digits(s.items.length)}</td>
-                <td>Rs. {digits(s.total.toFixed(2))}</td>
-                <td>{s.paymentMethod}{s.cancelled ? ` ${t("cancelledSuffix")}` : ""}</td>
+                <td>{s.items.length}</td>
+                <td>Rs. {s.total.toFixed(2)}</td>
+                <td>{s.paymentMethod}{s.cancelled ? " (cancelled)" : ""}</td>
                 <td>
-                  <a className="ghost printLink" href={`/billing/print/${s.id}`} target="_blank" rel="noreferrer">🖨️ {t("print")}</a>
+                  <a className="ghost printLink" href={`/billing/print/${s.id}`} target="_blank" rel="noreferrer">🖨️ Print</a>
                 </td>
               </tr>
             ))}

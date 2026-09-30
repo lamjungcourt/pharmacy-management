@@ -1,6 +1,5 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
-import { useLanguage } from "@/lib/i18n";
 
 type Profile = {
   name?: string;
@@ -17,22 +16,17 @@ type Profile = {
 const MAX_LOGO_MB = 5;
 
 export default function Settings() {
-  const { t, digits } = useLanguage();
   const [s, setS] = useState<Profile>({});
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const fileRef = useRef<HTMLInputElement>(null);
-  const lastVatRate = useRef<number>(13);
 
   useEffect(() => {
     fetch("/api/settings")
       .then((r) => r.json())
-      .then((j) => {
-        setS(j ?? {});
-        if (Number(j?.vatRate ?? 0) > 0) lastVatRate.current = Number(j.vatRate);
-      })
+      .then((j) => setS(j ?? {}))
       .finally(() => setLoading(false));
   }, []);
 
@@ -45,22 +39,22 @@ export default function Settings() {
     if (!file) return;
     setError("");
     if (!file.type.startsWith("image/")) {
-      setError(t("pleaseChooseImage"));
+      setError("Please choose an image file (PNG, JPG, WEBP or SVG).");
       return;
     }
     if (file.size > MAX_LOGO_MB * 1024 * 1024) {
-      setError(`${t("logoTooLargePrefix")} ${MAX_LOGO_MB}MB.`);
+      setError(`Logo image is too large. Please choose one under ${MAX_LOGO_MB}MB.`);
       return;
     }
     const reader = new FileReader();
     reader.onload = () => set("logoUrl", String(reader.result));
-    reader.onerror = () => setError(t("couldNotReadImage"));
+    reader.onerror = () => setError("Could not read that image, please try another file.");
     reader.readAsDataURL(file);
   }
 
   async function save() {
     if (!s.name || !s.name.trim()) {
-      setError(t("pharmacyNameRequired"));
+      setError("Pharmacy name is required.");
       return;
     }
     setSaving(true);
@@ -76,21 +70,21 @@ export default function Settings() {
         }),
       });
       const j = await res.json();
-      if (!res.ok) throw new Error(j.error ?? t("couldNotSaveProfile"));
+      if (!res.ok) throw new Error(j.error ?? "Could not save profile");
       setS(j);
-      setNotice(t("profileSavedSuccessfully"));
+      setNotice("Profile saved successfully.");
     } catch (e: any) {
-      setError(e.message ?? t("couldNotSaveProfile"));
+      setError(e.message ?? "Could not save profile");
     } finally {
       setSaving(false);
     }
   }
 
-  if (loading) return <section><p>{t("loadingProfile")}</p></section>;
+  if (loading) return <section><p>Loading profile…</p></section>;
 
   return (
     <section>
-      <h1>{t("pharmacyProfileTitle")}</h1>
+      <h1>Pharmacy Profile</h1>
 
       <div className="panel profileHeader">
         <div
@@ -116,15 +110,15 @@ export default function Settings() {
           onChange={(e) => onLogoPick(e.target.files?.[0])}
         />
         <div className="profileHeaderInfo">
-          <h2>{s.name || t("myPharmacy")}</h2>
-          <p>{s.panVat ? `PAN/VAT: ${digits(s.panVat)}` : t("addPanVatBelow")}</p>
+          <h2>{s.name || "My Pharmacy"}</h2>
+          <p>{s.panVat ? `PAN/VAT: ${s.panVat}` : "Add your PAN/VAT number below"}</p>
           <div className="formActions">
             <button type="button" onClick={() => fileRef.current?.click()}>
-              {s.logoUrl ? t("changeLogo") : t("uploadLogo")}
+              {s.logoUrl ? "Change Logo" : "Upload Logo"}
             </button>
             {s.logoUrl && (
               <button type="button" className="ghost danger" onClick={() => set("logoUrl", "")}>
-                {t("removeLogo")}
+                Remove Logo
               </button>
             )}
           </div>
@@ -133,72 +127,51 @@ export default function Settings() {
 
       <div className="panel form" style={{ marginTop: 20 }}>
         <label>
-          {t("pharmacyName")}
+          Pharmacy Name
           <input value={s.name ?? ""} onChange={(e) => set("name", e.target.value)} placeholder="e.g. City Pharmacy" />
         </label>
         <label>
-          {t("panVatNumberLabel")}
+          PAN / VAT Number
           <input value={s.panVat ?? ""} onChange={(e) => set("panVat", e.target.value)} placeholder="e.g. 123456789" />
         </label>
         <label>
-          {t("registrationNo")}
-          <input value={s.regNo ?? ""} onChange={(e) => set("regNo", e.target.value)} placeholder={t("registrationNoHint")} />
+          Registration No.
+          <input value={s.regNo ?? ""} onChange={(e) => set("regNo", e.target.value)} placeholder="Pharmacy license / registration number" />
         </label>
         <label>
-          {t("emailLabel")}
+          Email
           <input value={s.email ?? ""} onChange={(e) => set("email", e.target.value)} placeholder="contact@pharmacy.com" />
         </label>
         <label>
-          {t("phone")}
+          Phone
           <input value={s.phone ?? ""} onChange={(e) => set("phone", e.target.value)} placeholder="98XXXXXXXX" />
         </label>
         <label>
-          {t("address")}
-          <input value={s.address ?? ""} onChange={(e) => set("address", e.target.value)} placeholder={t("streetCity")} />
+          Address
+          <input value={s.address ?? ""} onChange={(e) => set("address", e.target.value)} placeholder="Street, City" />
         </label>
         <label>
+          VAT Rate (%)
           <input
-            type="checkbox"
-            checked={Number(s.vatRate ?? 0) > 0}
-            onChange={(e) => {
-              if (e.target.checked) {
-                // Turning VAT on: restore the last rate you used, or suggest 13% (common in Nepal) — fully editable below.
-                set("vatRate", lastVatRate.current || 13);
-              } else {
-                // Turning VAT off: remember the current rate in case you re-enable it, then set to 0 (no VAT charged).
-                lastVatRate.current = Number(s.vatRate ?? 0) || lastVatRate.current;
-                set("vatRate", 0);
-              }
-            }}
-          />{" "}
-          {t("chargeVat")} <span style={{ color: "#98a2b3" }}>({t("vatOptionalHint")})</span>
+            type="number"
+            value={s.vatRate ?? 0}
+            onChange={(e) => set("vatRate", e.target.value as any)}
+          />
         </label>
-        {Number(s.vatRate ?? 0) > 0 && (
-          <label>
-            {t("vatRatePercent")}
-            <input
-              type="number"
-              min="0"
-              step="0.1"
-              value={s.vatRate ?? 0}
-              onChange={(e) => set("vatRate", e.target.value as any)}
-            />
-          </label>
-        )}
         <label>
           <input
             type="checkbox"
             checked={!!s.allowExpiredSales}
             onChange={(e) => set("allowExpiredSales", e.target.checked)}
           />{" "}
-          {t("allowExpiredMedicines")}
+          Allow expired medicines to be sold
         </label>
 
         {error && <p className="notice error">{error}</p>}
         {notice && <p className="notice">{notice}</p>}
 
         <button onClick={save} disabled={saving}>
-          {saving ? t("savingEllipsis") : t("saveProfile")}
+          {saving ? "Saving…" : "Save Profile"}
         </button>
       </div>
     </section>

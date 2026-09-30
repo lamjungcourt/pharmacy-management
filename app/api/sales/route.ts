@@ -1,35 +1,34 @@
-import {NextResponse} from "next/server"; import {db} from "@/lib/prisma"; import {requirePermission,omitCostFields,canSeeProfit} from "@/lib/authz"; import {apiError} from "@/lib/api-error"; import type {Prisma} from "@prisma/client";
+import {NextResponse} from "next/server"; import {db} from "@/lib/prisma"; import {getSession, requireSession} from "@/lib/auth"; import {apiError} from "@/lib/api-error"; import {isAdminSession, redactSaleForRole} from "@/lib/authz"; import type {Prisma} from "@prisma/client";
 
 export async function GET(req: Request) {
-  try {
-    const ctx = await requirePermission("salesHistory", "view");
-    const { searchParams } = new URL(req.url);
-    const q = searchParams.get("q") ?? "";
-    const from = searchParams.get("from");
-    const to = searchParams.get("to");
-    const sales = await db.sale.findMany({
-      where: {
-        AND: [
-          q ? { OR: [{ invoiceNo: { contains: q, mode: "insensitive" } }, { customer: { name: { contains: q, mode: "insensitive" } } }] } : {},
-          from ? { saleDate: { gte: new Date(from) } } : {},
-          to ? { saleDate: { lte: new Date(to + "T23:59:59") } } : {},
-        ],
-      },
-      include: { customer: true, cashier: true, items: true },
-      orderBy: { id: "desc" },
-      take: 200,
-    });
-    // Each sale item stores the buy rate at time of sale (selling rate - buy rate = profit), so strip it
-    // unless this user is allowed to see profit.
-    return NextResponse.json(canSeeProfit(ctx.permissions) ? sales : omitCostFields(sales));
-  } catch (e) {
-    return apiError(e);
-  }
+  const session = await getSession();
+  const admin = isAdminSession(session);
+  const { searchParams } = new URL(req.url);
+  const q = searchParams.get("q") ?? "";
+  const from = searchParams.get("from");
+  const to = searchParams.get("to");
+  const sales = await db.sale.findMany({
+    where: {
+      AND: [
+        q ? { OR: [{ invoiceNo: { contains: q, mode: "insensitive" } }, { customer: { name: { contains: q, mode: "insensitive" } } }] } : {},
+        from ? { saleDate: { gte: new Date(from) } } : {},
+        to ? { saleDate: { lte: new Date(to + "T23:59:59") } } : {},
+      ],
+    },
+    include: { customer: true, cashier: true, items: true },
+    orderBy: { id: "desc" },
+    take: 200,
+  });
+  // Sales History is reachable by Cashiers, so each item's purchaseRate (cost) must
+  // never leave the API for a non-admin session — this is the server-side enforcement
+  // point, not a UI-only hide.
+  const safe = sales.map((s) => redactSaleForRole(s, admin));
+  return NextResponse.json(safe);
 }
 
 export async function POST(req:Request){
  try{
- const ctx=await requirePermission("billing","add"); const session=ctx.user;
+ const session=await requireSession();
  const b=await req.json(); const result=await db.$transaction(async (tx: Prisma.TransactionClient)=>{
    const settings=await tx.shopSettings.findUnique({where:{id:1}});
    const last=await tx.sale.findFirst({orderBy:{id:"desc"},select:{id:true}});
@@ -43,25 +42,23 @@ export async function POST(req:Request){
      if(batch.expiryDate < new Date() && !settings?.allowExpiredSales) throw new Error(`Expired batch cannot be sold: ${batch.batchNumber}`);
      const q=Number(i.quantity); if(q<=0 || batch.quantity<q) throw new Error(`Insufficient stock for ${med.name}`);
      const amount=q*batch.sellingRate; subtotal+=amount;
-     await tx.medicineBatch.update({where:{id:batch.id},data:{quantity:{decrement:q}}});
-     await tx.stockTransaction.create({data:{batchId:batch.id,type:"SALE",quantity:-q,reference:invoiceNo}});
+     const updatedBatch=await tx.medicineBatch.update({where:{id:batch.id},data:{quantity:{decrement:q}}});
+     await tx.stockTransaction.create({data:{medicineId:med.id,batchId:batch.id,type:"SALE",quantity:-q,quantityOut:q,balanceAfter:updatedBatch.quantity,reference:invoiceNo,customerId:b.customerId?Number(b.customerId):undefined,userId:session.id}});
      items.push({medicineId:med.id,batchId:batch.id,quantity:q,sellingRate:batch.sellingRate,purchaseRate:batch.purchaseRate,amount});
    }
-   // Round every money figure to the nearest paisa (2 decimals) before comparing or storing.
-   // Percentage-based VAT math (e.g. 13%) doesn't divide evenly in floating point, so comparing
-   // raw unrounded floats (paid < total) can wrongly flag a full payment as short by a fraction of a paisa.
-   const round2=(n:number)=>Math.round((n+Number.EPSILON)*100)/100;
-   const discount=round2(Number(b.discount??0)), vatRate=settings?.vatRate??0;
-   const tax=round2((subtotal-discount)*vatRate/100), total=round2(subtotal-discount+tax), paid=round2(Number(b.paid??total));
+   const discount=Number(b.discount??0), vatRate=settings?.vatRate??0, tax=(subtotal-discount)*vatRate/100, total=subtotal-discount+tax, paid=Number(b.paid??total);
    const customerId=b.customerId?Number(b.customerId):undefined;
    if(paid<total){
      // Credit ("udhaar") sale — only allowed against a known customer, who is billed the shortfall.
      if(!customerId) throw new Error("Select a customer to record a credit (udhaar) sale — amount paid is less than total");
-     await tx.customer.update({where:{id:customerId},data:{dueAmount:{increment:round2(total-paid)}}});
+     await tx.customer.update({where:{id:customerId},data:{dueAmount:{increment:total-paid}}});
    }
-   const change=paid>total?round2(paid-total):0;
+   const change=paid>total?paid-total:0;
    return tx.sale.create({data:{invoiceNo,cashierId:session.id,customerId,subtotal,discount,tax,total,paid,change,paymentMethod:b.paymentMethod??"CASH",items:{create:items}} ,include:{items:{include:{medicine:true,batch:true}},cashier:true,customer:true}});
  });
- return NextResponse.json(canSeeProfit(ctx.permissions)?result:omitCostFields(result),{status:201});
+ // The just-created sale is handed straight back to whoever posted it — a Cashier
+ // creating the sale must not see item.purchaseRate in that response either.
+ const admin=isAdminSession(session);
+ return NextResponse.json(redactSaleForRole(result,admin),{status:201});
  }catch(e){return apiError(e);}
 }

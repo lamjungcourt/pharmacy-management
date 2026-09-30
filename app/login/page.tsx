@@ -1,11 +1,9 @@
 "use client";
 import { useState } from "react";
 import { useRouter } from "next/navigation";
-import { useLanguage } from "@/lib/i18n";
 
 export default function LoginPage() {
   const router = useRouter();
-  const { t, lang, setLang } = useLanguage();
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
@@ -37,17 +35,13 @@ export default function LoginPage() {
   return (
     <div className="loginPage">
       <form className="loginCard" onSubmit={submit}>
-        <div className="langToggle" style={{ justifyContent: "flex-end", display: "flex" }}>
-          <button type="button" className={lang === "en" ? "" : "ghost"} onClick={() => setLang("en")}>EN</button>
-          <button type="button" className={lang === "ne" ? "" : "ghost"} onClick={() => setLang("ne")}>ने</button>
-        </div>
         <div className="loginBrand">
           <span className="loginLogo">💊</span>
-          <h1>{t("pharmacyManagementSystem")}</h1>
-          <p>{t("signInToContinue")}</p>
+          <h1>Pharmacy Management</h1>
+          <p>Sign in to continue</p>
         </div>
         <label>
-          {t("username")}
+          Username
           <input
             autoFocus
             value={username}
@@ -57,7 +51,7 @@ export default function LoginPage() {
           />
         </label>
         <label>
-          {t("password")}
+          Password
           <input
             type="password"
             value={password}
@@ -68,11 +62,9 @@ export default function LoginPage() {
         </label>
         {error && <p className="loginError">{error}</p>}
         <button disabled={loading || !username || !password}>
-          {loading ? t("signingIn") : t("signIn")}
+          {loading ? "Signing in…" : "Sign in"}
         </button>
-        <p className="loginHint">
-          {t("defaultAdminHint")}: <b>admin</b> / <b>admin123</b> ({t("changeAfterFirstLogin")})
-        </p>
+        <p className="loginHint">Default admin: <b>admin</b> / <b>admin123</b> (change after first login)</p>
       </form>
     </div>
   );

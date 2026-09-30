@@ -1,67 +1,99 @@
 import { NextResponse } from "next/server";
 import { db } from "@/lib/prisma";
+import { getSession } from "@/lib/auth";
 import { apiError } from "@/lib/api-error";
-import { requireAnyPermission, requirePermission, canSeeCostPrices, omitCostFields } from "@/lib/authz";
+import { isAdminSession, redactMedicineForRole } from "@/lib/authz";
 
 export async function GET(req: Request) {
-  try {
-    // The medicine list feeds several screens (POS, stock, purchases, purchase returns), so any of them can read it.
-    const ctx = await requireAnyPermission([
-      ["medicines", "view"],
-      ["stock", "view"],
-      ["billing", "view"],
-      ["purchases", "view"],
-      ["purchaseReturns", "view"],
-    ]);
-    const q = new URL(req.url).searchParams.get("q") ?? "";
-    const medicines = await db.medicine.findMany({
-      where: {
-        OR: [
-          { name: { contains: q, mode: "insensitive" } },
-          { genericName: { contains: q, mode: "insensitive" } },
-          { sku: { contains: q, mode: "insensitive" } },
-          { batches: { some: { batchNumber: { contains: q, mode: "insensitive" } } } },
-        ],
-      },
-      include: { batches: { include: { supplier: true }, orderBy: { expiryDate: "asc" } } },
-      orderBy: { name: "asc" },
-    });
-    // Buy rates (with selling rates) reveal profit margins — only send them to users allowed to see cost data.
-    return NextResponse.json(canSeeCostPrices(ctx.permissions) ? medicines : omitCostFields(medicines));
-  } catch (e) {
-    return apiError(e);
-  }
+  const session = await getSession();
+  const admin = isAdminSession(session);
+  const { searchParams } = new URL(req.url);
+  const q = searchParams.get("q") ?? "";
+  const includeInactive = searchParams.get("includeInactive") === "1";
+  const medicines = await db.medicine.findMany({
+    where: {
+      AND: [
+        includeInactive ? {} : { isActive: true },
+        {
+          OR: [
+            { name: { contains: q, mode: "insensitive" } },
+            { genericName: { contains: q, mode: "insensitive" } },
+            { sku: { contains: q, mode: "insensitive" } },
+            { barcode: { contains: q, mode: "insensitive" } },
+            { batches: { some: { batchNumber: { contains: q, mode: "insensitive" } } } },
+          ],
+        },
+      ],
+    },
+    include: { batches: { include: { supplier: true }, orderBy: { expiryDate: "asc" } } },
+    orderBy: { name: "asc" },
+  });
+  // Medicine is the central master record referenced everywhere (Stock, Purchases,
+  // Sales, Reports, Dashboard...). Whatever reaches a Cashier through this endpoint
+  // must never carry batch.purchaseRate (that's the cost basis profit is computed from).
+  const safe = medicines.map((m) => redactMedicineForRole(m, admin));
+  return NextResponse.json(safe);
 }
 
 export async function POST(req: Request) {
   try {
-    const ctx = await requirePermission("medicines", "add");
+    const session = await getSession();
     const b = await req.json();
+    if (!b.name || !b.sku) {
+      const e = new Error("Name and SKU are required") as Error & { status?: number };
+      e.status = 400;
+      throw e;
+    }
     const m = await db.medicine.create({
       data: {
         name: b.name,
-        genericName: b.genericName,
-        manufacturer: b.manufacturer,
-        category: b.category,
+        genericName: b.genericName || undefined,
+        manufacturer: b.manufacturer || undefined,
+        category: b.category || undefined,
+        dosageForm: b.dosageForm || undefined,
+        strength: b.strength || undefined,
         unit: b.unit ?? "unit",
         sku: b.sku,
+        barcode: b.barcode || undefined,
         minStock: Number(b.minStock ?? 0),
+        reorderLevel: Number(b.reorderLevel ?? b.minStock ?? 0),
+        // Creating a medicine with an initial batch also opens a proper Purchase +
+        // StockTransaction trail, rather than a disconnected batch row, so the very
+        // first stock-in for a new medicine is still auditable the same way as any
+        // later purchase.
         batches: b.batchNumber
           ? {
               create: {
                 batchNumber: b.batchNumber,
-                purchaseRate: Number(b.purchaseRate),
-                sellingRate: Number(b.sellingRate),
-                quantity: Number(b.quantity),
-                freeQuantity: Number(b.freeQuantity ?? 0),
+                purchaseRate: Number(b.purchaseRate || 0),
+                sellingRate: Number(b.sellingRate || 0),
+                quantity: Number(b.quantity || 0),
                 expiryDate: new Date(b.expiryDate),
+                supplierId: b.supplierId ? Number(b.supplierId) : undefined,
               },
             }
           : undefined,
       },
       include: { batches: true },
     });
-    return NextResponse.json(canSeeCostPrices(ctx.permissions) ? m : omitCostFields(m), { status: 201 });
+    if (b.batchNumber && Number(b.quantity || 0) > 0) {
+      const batch = m.batches[0];
+      await db.stockTransaction.create({
+        data: {
+          medicineId: m.id,
+          batchId: batch.id,
+          type: "PURCHASE",
+          quantity: Number(b.quantity || 0),
+          quantityIn: Number(b.quantity || 0),
+          balanceAfter: batch.quantity,
+          reference: "Opening stock (added from Medicine master)",
+          supplierId: batch.supplierId ?? undefined,
+          userId: session?.id,
+        },
+      });
+    }
+    const admin = isAdminSession(session);
+    return NextResponse.json(redactMedicineForRole(m, admin), { status: 201 });
   } catch (e) {
     return apiError(e);
   }

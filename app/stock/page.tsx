@@ -1,17 +1,12 @@
 "use client";
 import { useEffect, useState } from "react";
-import { useLanguage } from "@/lib/i18n";
-import { usePermissions } from "@/components/PermissionsProvider";
 
 type Batch = {
-  id: number; batchNumber: string; quantity: number; purchaseRate: number; sellingRate: number; expiryDate: string;
+  id: number; batchNumber: string; quantity: number; purchaseRate?: number; sellingRate: number; expiryDate: string;
   medicine: { id: number; name: string; sku: string; minStock: number };
 };
 
 export default function StockPage() {
-  const { t, digits, formatDate } = useLanguage();
-  const { can } = usePermissions();
-  const canAdjust = can("stock", "edit");
   const [rows, setRows] = useState<Batch[]>([]);
   const [q, setQ] = useState("");
   const [filter, setFilter] = useState<"all" | "low" | "expired" | "expiring">("all");
@@ -19,7 +14,7 @@ export default function StockPage() {
 
   const load = () =>
     fetch("/api/medicines?q=" + encodeURIComponent(q))
-      .then((r) => (r.ok ? r.json() : []))
+      .then((r) => r.json())
       .then((meds) => {
         const batches: Batch[] = meds.flatMap((m: any) =>
           m.batches.map((b: any) => ({ ...b, medicine: { id: m.id, name: m.name, sku: m.sku, minStock: m.minStock } }))
@@ -41,11 +36,11 @@ export default function StockPage() {
   });
 
   async function adjust(batch: Batch) {
-    const input = prompt(`${t("adjustStockForPrefix")} ${batch.medicine.name} (${batch.batchNumber}).\n${t("currentQtyLabel")}: ${digits(batch.quantity)}\n${t("enterChangeHint")}:`);
+    const input = prompt(`Adjust stock for ${batch.medicine.name} (${batch.batchNumber}).\nCurrent qty: ${batch.quantity}\nEnter change (e.g. -5 or 10):`);
     if (!input) return;
     const delta = Number(input);
     if (!delta) return;
-    const reason = prompt(`${t("reasonForAdjustment")}:`) || undefined;
+    const reason = prompt("Reason for adjustment (optional):") || undefined;
     const r = await fetch("/api/stock/adjust", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -53,7 +48,7 @@ export default function StockPage() {
     });
     const j = await r.json();
     if (!r.ok) {
-      setMsg(j.error ?? t("adjustmentFailed"));
+      setMsg(j.error ?? "Adjustment failed");
       return;
     }
     setMsg("");
@@ -62,20 +57,20 @@ export default function StockPage() {
 
   return (
     <section>
-      <h1>{t("stockOverview")}</h1>
+      <h1>Stock Overview</h1>
       <div className="panel">
-        <input placeholder={t("searchMedicineSkuBatch")} value={q} onChange={(e) => setQ(e.target.value)} />
+        <input placeholder="Search medicine, SKU or batch" value={q} onChange={(e) => setQ(e.target.value)} />
         <div className="filterRow">
           {(["all", "low", "expired", "expiring"] as const).map((f) => (
             <button key={f} className={filter === f ? "chip active" : "chip"} onClick={() => setFilter(f)}>
-              {f === "all" ? t("allStock") : f === "low" ? "⚠️ " + t("lowStockFilter") : f === "expired" ? t("expiredStatus") : "🟠 " + t("expiringSoonFilter")}
+              {f === "all" ? "All" : f === "low" ? "⚠️ Low stock" : f === "expired" ? "🔴 Expired" : "🟠 Expiring soon"}
             </button>
           ))}
         </div>
         {msg && <p className="notice error">{msg}</p>}
         <table>
           <thead>
-            <tr><th>{t("medicine")}</th><th>{t("sku")}</th><th>{t("batch")}</th><th>{t("qty")}</th><th>{t("expiry")}</th><th>{t("status")}</th>{canAdjust && <th></th>}</tr>
+            <tr><th>Medicine</th><th>SKU</th><th>Batch</th><th>Qty</th><th>Expiry</th><th>Status</th><th></th></tr>
           </thead>
           <tbody>
             {visible.map((b) => {
@@ -86,10 +81,10 @@ export default function StockPage() {
                   <td>{b.medicine.name}</td>
                   <td>{b.medicine.sku}</td>
                   <td>{b.batchNumber}</td>
-                  <td>{digits(b.quantity)}</td>
-                  <td>{formatDate(b.expiryDate)}</td>
-                  <td>{expired ? t("expiredStatus") : low ? t("low") : t("safe")}</td>
-                  {canAdjust && <td><button className="ghost" onClick={() => adjust(b)}>{t("adjustAction")}</button></td>}
+                  <td>{b.quantity}</td>
+                  <td>{new Date(b.expiryDate).toLocaleDateString()}</td>
+                  <td>{expired ? "🔴 Expired" : low ? "⚠️ Low" : "🟢 Safe"}</td>
+                  <td><button className="ghost" onClick={() => adjust(b)}>Adjust</button></td>
                 </tr>
               );
             })}

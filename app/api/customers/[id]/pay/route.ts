@@ -1,12 +1,10 @@
 import { NextResponse } from "next/server";
 import { db } from "@/lib/prisma";
 import { apiError } from "@/lib/api-error";
-import { requirePermission } from "@/lib/authz";
 import type { Prisma } from "@prisma/client";
 
 export async function POST(req: Request, { params }: { params: Promise<{ id: string }> }) {
   try {
-    await requirePermission("customers", "edit"); // recording a payment changes the customer's balance
     const { id } = await params;
     const customerId = Number(id);
     const b = await req.json();

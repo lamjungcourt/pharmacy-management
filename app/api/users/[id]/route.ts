@@ -2,8 +2,6 @@ import { NextResponse } from "next/server";
 import { db } from "@/lib/prisma";
 import { hashPassword, getSession, requireAdmin } from "@/lib/auth";
 import { apiError } from "@/lib/api-error";
-import type { Prisma } from "@prisma/client";
-import { resolvePermissions, sanitizePermissions } from "@/lib/permissions";
 
 export async function PUT(req: Request, { params }: { params: Promise<{ id: string }> }) {
   try {
@@ -25,23 +23,12 @@ export async function PUT(req: Request, { params }: { params: Promise<{ id: stri
       data.role = b.role;
     }
     if (b.password) data.passwordHash = await hashPassword(b.password);
-    // Admin can set exactly what this user may access. Input is sanitised (unknown modules/actions dropped,
-    // add/edit/delete imply view). Admin accounts always have full access, so nothing is stored for them.
-    if (b.permissions !== undefined) {
-      const target = await db.user.findUnique({ where: { id: userId }, select: { role: true } });
-      if (target?.role === "ADMIN") {
-        const e = new Error("Admin accounts always have full access — permissions can't be restricted.") as Error & { status?: number };
-        e.status = 400;
-        throw e;
-      }
-      data.permissions = sanitizePermissions(b.permissions) as Prisma.InputJsonObject;
-    }
     const user = await db.user.update({
       where: { id: Number(id) },
       data,
-      select: { id: true, name: true, username: true, role: true, permissions: true },
+      select: { id: true, name: true, username: true, role: true },
     });
-    return NextResponse.json({ ...user, permissions: resolvePermissions(user.role, user.permissions) });
+    return NextResponse.json(user);
   } catch (e) {
     return apiError(e);
   }
