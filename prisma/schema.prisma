@@ -1,0 +1,274 @@
+generator client { provider = "prisma-client-js" }
+datasource db { provider = "postgresql" url = env("DATABASE_URL") }
+
+enum Role { ADMIN CASHIER }
+enum PaymentMethod { CASH CARD BANK WALLET }
+enum StockType { PURCHASE SALE RETURN ADJUSTMENT PURCHASE_RETURN }
+
+model User {
+  id Int @id @default(autoincrement())
+  name String
+  username String @unique
+  passwordHash String
+  role Role @default(CASHIER)
+  // Per-user access rights, e.g. {"medicines":["view","add"],"profit":["view"]}. Ignored for ADMIN (always full access).
+  // NULL = account predates permissions -> gets the least-privilege default preset (see lib/permissions.ts).
+  permissions Json?
+  // Forces the mandatory Change Password flow (lib/authz.ts) before any other page/API is usable.
+  // True for every new user and for an admin-driven password reset; false once the user has set
+  // their own password. Existing accounts from before this field existed are backfilled to false
+  // for non-admin users (see prisma/migrate-password-flag.ts) so nobody already using the app is
+  // suddenly locked out — only the seeded "admin" account is forced to change its known default password.
+  mustChangePassword Boolean @default(true)
+  sales Sale[]
+  createdAt DateTime @default(now())
+}
+
+model ShopSettings {
+  id Int @id @default(1)
+  name String @default("My Pharmacy")
+  panVat String?
+  regNo String?
+  email String?
+  address String?
+  phone String?
+  logoUrl String?
+  allowExpiredSales Boolean @default(false)
+  vatRate Float @default(0)
+}
+
+model Medicine {
+  id Int @id @default(autoincrement())
+  name String
+  genericName String?
+  manufacturer String?
+  category String?
+  unit String @default("unit")
+  sku String @unique
+  minStock Int @default(0)
+  createdAt DateTime @default(now())
+  batches MedicineBatch[]
+  saleItems SaleItem[]
+  purchaseItems PurchaseItem[]
+  purchaseReturnItems PurchaseReturnItem[]
+}
+
+model MedicineBatch {
+  id Int @id @default(autoincrement())
+  medicineId Int
+  batchNumber String
+  purchaseRate Float
+  sellingRate Float
+  quantity Int @default(0)
+  freeQuantity Int @default(0)
+  expiryDate DateTime
+  supplierId Int?
+  medicine Medicine @relation(fields:[medicineId], references:[id], onDelete: Cascade)
+  supplier Supplier? @relation(fields:[supplierId], references:[id], onDelete: SetNull)
+  stockTransactions StockTransaction[]
+  saleItems SaleItem[]
+  purchaseItems PurchaseItem[]
+  purchaseReturnItems PurchaseReturnItem[]
+  @@unique([medicineId,batchNumber])
+  @@index([supplierId])
+}
+
+model Supplier {
+  id Int @id @default(autoincrement())
+  name String
+  company String?
+  phone String?
+  address String?
+  // Deprecated — superseded by the separate panNumber/vatNumber fields below, kept read-only so no
+  // historical data is lost. New code should not write to this field. See prisma/migrate-pan-vat-split.ts.
+  panVat String?
+  panNumber String?
+  vatNumber String?
+  email String?
+  notes String?
+  dueAmount Float @default(0)
+  batches MedicineBatch[]
+  purchases Purchase[]
+  payments SupplierPayment[]
+  purchaseReturns PurchaseReturn[]
+}
+
+model Customer {
+  id Int @id @default(autoincrement())
+  name String
+  phone String?
+  address String?
+  panVat String?
+  dueAmount Float @default(0)
+  sales Sale[]
+  payments CustomerPayment[]
+}
+
+model SupplierPayment {
+  id Int @id @default(autoincrement())
+  supplierId Int
+  purchaseId Int?
+  amount Float
+  receiptNo String?
+  note String?
+  paidDate DateTime @default(now())
+  supplier Supplier @relation(fields:[supplierId], references:[id], onDelete:Cascade)
+  purchase Purchase? @relation(fields:[purchaseId], references:[id], onDelete:SetNull)
+  @@index([supplierId])
+  @@index([purchaseId])
+}
+
+model CustomerPayment {
+  id Int @id @default(autoincrement())
+  customerId Int
+  saleId Int?
+  amount Float
+  note String?
+  paidDate DateTime @default(now())
+  customer Customer @relation(fields:[customerId], references:[id], onDelete:Cascade)
+  sale Sale? @relation(fields:[saleId], references:[id], onDelete:SetNull)
+  @@index([customerId])
+  @@index([saleId])
+}
+
+model Purchase {
+  id Int @id @default(autoincrement())
+  supplierId Int?
+  // The SUPPLIER's own invoice/bill number for this purchase. Belongs to the purchase transaction,
+  // not to the Supplier master record (the same supplier issues a different invoice number each time).
+  // Not globally unique: different suppliers commonly reuse their own numbering (e.g. both might have
+  // an invoice "1"), so uniqueness is only meaningful scoped to one supplier, and even that isn't
+  // enforced here since paper invoice numbering in the real world isn't always perfectly reliable.
+  invoiceNo String?
+  purchaseDate DateTime @default(now())
+  totalAmount Float
+  discount Float @default(0)
+  vatAmount Float @default(0)
+  netAmount Float @default(0)
+  paidAmount Float @default(0)
+  supplier Supplier? @relation(fields:[supplierId], references:[id], onDelete:SetNull)
+  items PurchaseItem[]
+  payments SupplierPayment[]
+  @@index([supplierId])
+}
+
+model PurchaseReturn {
+  id Int @id @default(autoincrement())
+  supplierId Int?
+  returnDate DateTime @default(now())
+  reason String?
+  totalAmount Float
+  supplier Supplier? @relation(fields:[supplierId], references:[id], onDelete:SetNull)
+  items PurchaseReturnItem[]
+  @@index([supplierId])
+}
+
+model PurchaseReturnItem {
+  id Int @id @default(autoincrement())
+  returnId Int
+  medicineId Int
+  batchId Int
+  quantity Int
+  purchaseRate Float
+  amount Float
+  return PurchaseReturn @relation(fields:[returnId], references:[id], onDelete:Cascade)
+  medicine Medicine @relation(fields:[medicineId], references:[id])
+  batch MedicineBatch @relation(fields:[batchId], references:[id])
+  @@index([returnId])
+  @@index([medicineId])
+  @@index([batchId])
+}
+
+model PurchaseItem {
+  id Int @id @default(autoincrement())
+  purchaseId Int
+  medicineId Int
+  batchId Int
+  quantity Int
+  freeQuantity Int @default(0)
+  purchaseRate Float
+  sellingRate Float @default(0)
+  amount Float @default(0)
+  purchase Purchase @relation(fields:[purchaseId], references:[id], onDelete:Cascade)
+  medicine Medicine @relation(fields:[medicineId], references:[id])
+  batch MedicineBatch @relation(fields:[batchId], references:[id])
+  @@index([purchaseId])
+  @@index([medicineId])
+  @@index([batchId])
+}
+
+model Sale {
+  id Int @id @default(autoincrement())
+  invoiceNo String @unique
+  saleDate DateTime @default(now())
+  customerId Int?
+  cashierId Int
+  subtotal Float
+  discount Float @default(0)
+  tax Float @default(0)
+  total Float
+  paid Float
+  change Float
+  paymentMethod PaymentMethod
+  cancelled Boolean @default(false)
+  customer Customer? @relation(fields:[customerId], references:[id], onDelete:SetNull)
+  cashier User @relation(fields:[cashierId], references:[id])
+  items SaleItem[]
+  payments CustomerPayment[]
+  // Reverse side of Return.sale — required by Prisma's relation validation (was missing; see audit notes).
+  returns Return[]
+  @@index([customerId])
+  @@index([cashierId])
+}
+
+model SaleItem {
+  id Int @id @default(autoincrement())
+  saleId Int
+  medicineId Int
+  batchId Int
+  quantity Int
+  sellingRate Float
+  purchaseRate Float
+  amount Float
+  sale Sale @relation(fields:[saleId], references:[id], onDelete:Cascade)
+  medicine Medicine @relation(fields:[medicineId], references:[id])
+  batch MedicineBatch @relation(fields:[batchId], references:[id])
+  returnItems ReturnItem[]
+  @@index([saleId])
+  @@index([medicineId])
+  @@index([batchId])
+}
+
+model Return {
+  id Int @id @default(autoincrement())
+  saleId Int
+  returnDate DateTime @default(now())
+  reason String?
+  totalAmount Float
+  items ReturnItem[]
+  sale Sale @relation(fields:[saleId], references:[id])
+  @@index([saleId])
+}
+
+model ReturnItem {
+  id Int @id @default(autoincrement())
+  returnId Int
+  saleItemId Int
+  quantity Int
+  amount Float
+  return Return @relation(fields:[returnId], references:[id], onDelete:Cascade)
+  saleItem SaleItem @relation(fields:[saleItemId], references:[id])
+  @@index([returnId])
+  @@index([saleItemId])
+}
+
+model StockTransaction {
+  id Int @id @default(autoincrement())
+  batchId Int
+  type StockType
+  quantity Int
+  reference String?
+  createdAt DateTime @default(now())
+  batch MedicineBatch @relation(fields:[batchId], references:[id], onDelete:Cascade)
+  @@index([batchId])
+}
