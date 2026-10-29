@@ -6,25 +6,42 @@
     "dev": "next dev",
     "build": "prisma generate && next build",
     "start": "next start",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
     "db:push": "prisma db push",
+    "db:migrate:deploy": "prisma migrate deploy",
+    "db:migrate:status": "prisma migrate status",
+    "db:backfill-supplier-ledger": "tsx prisma/backfill-supplier-ledger.ts",
+    "db:reconcile-suppliers": "tsx prisma/reconcile-suppliers.ts",
+    "db:review-customers": "tsx prisma/review-customer-balances.ts",
+    "platform:verify-integrity": "tsx prisma/verify-integrity.ts",
+    "platform:create-superadmin": "tsx prisma/create-superadmin.ts",
+    "platform:extend-trial": "tsx prisma/extend-trial.ts",
     "db:seed": "tsx prisma/seed.ts",
-    "db:cleanup-demo": "tsx prisma/cleanup-demo.ts"
+    "db:cleanup-demo": "tsx prisma/cleanup-demo.ts",
+    "db:reset-to-admin-only": "tsx prisma/reset-to-admin-only.ts"
   },
   "dependencies": {
     "@prisma/client": "^6.16.0",
-    "next": "^15.5.0",
+    "bcryptjs": "^2.4.3",
+    "exceljs": "4.4.0",
+    "jose": "^5.9.6",
+    "next": "^15.5.28",
     "react": "^19.1.1",
     "react-dom": "^19.1.1",
-    "bcryptjs": "^2.4.3",
-    "jose": "^5.9.6"
+    "zod": "^3.25.76"
   },
   "devDependencies": {
+    "@prisma/adapter-pg": "^6.19.3",
+    "@types/bcryptjs": "^2.4.6",
     "@types/node": "^22.15.0",
+    "@types/pg": "^8.23.1",
     "@types/react": "^19.1.10",
     "@types/react-dom": "^19.1.7",
-    "@types/bcryptjs": "^2.4.6",
+    "pg": "^8.23.1",
     "prisma": "^6.16.0",
     "tsx": "^4.20.3",
-    "typescript": "^5.9.2"
+    "typescript": "^5.9.2",
+    "vitest": "^3.2.7"
   }
 }

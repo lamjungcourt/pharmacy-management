@@ -4,8 +4,18 @@
 // with those exact demo SKUs, and only if they were never actually sold or purchased
 // through the app (so real data is never touched).
 //
-// Run with:  npx tsx prisma/cleanup-demo.ts
-import { db } from "../lib/prisma";
+// Run with:  npx tsx prisma/cleanup-demo.ts --pharmacy <pharmacy id>
+import { tenantDb } from "../lib/tenant";
+
+// Since M1 this only ever touches ONE pharmacy, given explicitly:
+//   npx tsx prisma/cleanup-demo.ts --pharmacy 1
+const pharmacyArg = process.argv.indexOf("--pharmacy");
+const pharmacyId = pharmacyArg > 0 ? Number(process.argv[pharmacyArg + 1]) : NaN;
+if (!Number.isInteger(pharmacyId) || pharmacyId <= 0) {
+  console.error("Usage: npx tsx prisma/cleanup-demo.ts --pharmacy <pharmacy id>");
+  process.exit(2);
+}
+const db = tenantDb(pharmacyId);
 
 const DEMO_SKUS = ["MED-001", "MED-002", "MED-003", "MED-004", "MED-005"];
 
@@ -14,7 +24,7 @@ async function main() {
   let skipped = 0;
 
   for (const sku of DEMO_SKUS) {
-    const med = await db.medicine.findUnique({ where: { sku } });
+    const med = await db.medicine.findFirst({ where: { sku } });
     if (!med) continue;
     try {
       await db.medicine.delete({ where: { id: med.id } });
@@ -28,7 +38,16 @@ async function main() {
 
   // Remove the demo supplier only if nothing (batches/purchases) still references it.
   const demoSupplier = await db.supplier.findFirst({ where: { name: "Sample Pharma Supplier" } });
-  if (demoSupplier) {
+  // Never delete a supplier that has any financial history (payments, purchases,
+  // returns): that history must be kept even for the demo supplier.
+  const demoHasHistory = demoSupplier
+    ? (await db.supplierPayment.count({ where: { supplierId: demoSupplier.id } })) +
+        (await db.purchase.count({ where: { supplierId: demoSupplier.id } })) +
+        (await db.purchaseReturn.count({ where: { supplierId: demoSupplier.id } })) > 0
+    : false;
+  if (demoSupplier && demoHasHistory) {
+    console.log("Skipped deleting 'Sample Pharma Supplier' — it has payments, purchases or returns.");
+  } else if (demoSupplier) {
     try {
       await db.supplier.delete({ where: { id: demoSupplier.id } });
       console.log("Deleted demo supplier: Sample Pharma Supplier");

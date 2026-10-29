@@ -1,0 +1,72 @@
+LOCAL-NETWORK (LAN) HTTPS SETUP — other shop computers using the pharmacy app
+==========================================================================
+STATUS: GUIDE ONLY — NOT YET VERIFIED ON YOUR SHOP NETWORK.
+Do not tell the customer this is working until steps 1-7 have been tested on
+their computers and the checklist at the end is all "yes".
+
+Why HTTPS: the login cookie is marked "Secure" in production. Browsers only send
+such a cookie over HTTPS, so other computers opening http://SERVER:3000 cannot
+stay logged in. The fix is HTTPS on the LAN, NOT switching the cookie security off.
+
+Design
+------
+  Other PCs  --HTTPS-->  Caddy (on the server PC, port 443)  --HTTP-->  app on 127.0.0.1:3000
+- Caddy is a small web server that makes and renews certificates automatically.
+- "tls internal" = Caddy's own certificate authority (CA) for the shop. Each shop
+  computer trusts that CA once; after that the browser shows a normal padlock.
+- The app itself listens only on 127.0.0.1, so nobody can reach it without HTTPS.
+
+1. Choose the address
+   - Give the server PC a fixed LAN IP in the router (DHCP reservation), e.g. 192.168.1.10.
+   - Name to use: either that IP, or a name such as  pharmacy.lan  added to each
+     client's hosts file (C:\Windows\System32\drivers\etc\hosts):  192.168.1.10  pharmacy.lan
+
+2. App: listen on this computer only
+   - In the NSSM service for the app, set the start arguments to:
+       npm run start -- -H 127.0.0.1 -p 3000
+   - Restart the service; on the server, http://127.0.0.1:3000 must still open.
+
+3. Install Caddy on the server PC (Windows)
+   - Download the official caddy_windows_amd64.exe from caddyserver.com (or
+     github.com/caddyserver/caddy releases); save as C:\caddy\caddy.exe.
+   - Create C:\caddy\Caddyfile containing (use your IP or name):
+
+       192.168.1.10, pharmacy.lan {
+           tls internal
+           reverse_proxy 127.0.0.1:3000
+       }
+
+   - Test once in a terminal:  C:\caddy\caddy.exe run --config C:\caddy\Caddyfile
+   - Then install as a service with NSSM: program C:\caddy\caddy.exe,
+     arguments  run --config C:\caddy\Caddyfile , start type Automatic.
+
+4. Windows firewall on the server PC
+   - Allow inbound TCP 443 (private network profile only). Do NOT open port 3000.
+
+5. Trust the shop CA on every client computer (one time per computer)
+   - On the server, Caddy's root certificate is in its data folder, e.g.
+     %AppData%\Caddy\pki\authorities\local\root.crt (for the service account the
+     folder may differ — check the Caddy log line "certificate authority").
+   - Copy root.crt to each client; double-click -> Install Certificate ->
+     Local Machine -> "Trusted Root Certification Authorities".
+   - Firefox uses its own store: Settings -> Certificates -> Import, or set
+     security.enterprise_roots.enabled = true.
+
+6. Test from each client
+   - Open https://192.168.1.10 (or https://pharmacy.lan): padlock, no warning.
+   - Log in, make a test bill, print it, log out, log in again.
+
+7. Certificate renewal
+   - Caddy renews the site certificate by itself (short-lived certificates,
+     renewed automatically while the Caddy service runs). Nothing to do.
+   - The shop root CA is long-lived (years). If Caddy's data folder is deleted or
+     the server is reinstalled, a NEW root is created: repeat step 5 on every client.
+   - Back up the Caddy data folder together with the database backup.
+
+Checklist before telling the customer it works (all must be "yes")
+------------------------------------------------------------------
+[ ] http://SERVER:3000 is NOT reachable from another computer
+[ ] https://SERVER opens with a padlock on every shop computer (Chrome/Edge/Firefox)
+[ ] login stays signed in across pages on each computer
+[ ] billing, bill print (with QR) and reports work from each computer
+[ ] after rebooting the server PC, both services start and step 6 still works

@@ -1,8 +1,7 @@
 import { NextResponse } from "next/server";
-import { db } from "@/lib/prisma";
-import { getSession, requireAdmin } from "@/lib/auth";
+import { requireTenant } from "@/lib/tenant";
 import { apiError } from "@/lib/api-error";
-import { isAdminSession, redactBatchesForRole } from "@/lib/authz";
+import { canSeeCost, redactBatchesForRole } from "@/lib/authz";
 
 // Full Medicine detail: batches, purchase history (-> supplier), stock transaction
 // history, and sales history — everything requirement #7/#8 asks a Medicine page to
@@ -11,8 +10,9 @@ export async function GET(_req: Request, { params }: { params: Promise<{ id: str
   try {
     const { id } = await params;
     const medicineId = Number(id);
-    const session = await getSession();
-    const admin = isAdminSession(session);
+    const session = await requireTenant({ perm: ["medicines", "view"] });
+  const db = session.db;
+    const admin = canSeeCost(session);
 
     const medicine = await db.medicine.findUnique({
       where: { id: medicineId },
@@ -97,7 +97,7 @@ export async function GET(_req: Request, { params }: { params: Promise<{ id: str
 // those keep their own snapshot rate fields. Only current-record fields change here.
 export async function PUT(req: Request, { params }: { params: Promise<{ id: string }> }) {
   try {
-    await requireAdmin();
+    const { db } = await requireTenant({ perm: ["medicines", "edit"] });
     const { id } = await params;
     const b = await req.json();
     const medicine = await db.medicine.update({
@@ -123,7 +123,7 @@ export async function PUT(req: Request, { params }: { params: Promise<{ id: stri
 
 export async function DELETE(_req: Request, { params }: { params: Promise<{ id: string }> }) {
   try {
-    await requireAdmin();
+    const { db } = await requireTenant({ perm: ["medicines", "delete"] });
     const { id } = await params;
     const medicineId = Number(id);
     // Never hard-delete a medicine that has any transaction history — that would

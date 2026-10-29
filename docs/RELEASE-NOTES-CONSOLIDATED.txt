@@ -1,0 +1,153 @@
+CONSOLIDATED RELEASE — returns, void, customer payments, MRP, security
+=====================================================================
+Branch: fix/m45-consolidated-release (based on f778b13). Not pushed, not deployed.
+
+WHAT IS FIXED / ADDED
+---------------------
+Sales returns (Returns page)
+- Valued at the bill's net rate: qty x selling rate x (bill total / bill subtotal),
+  i.e. the line's share of the bill discount and of the VAT.
+- Never more than sold, counting every earlier return of that line (older returns
+  included). Two returns at the same moment cannot both take the last units (sale row lock).
+- Credit sale: first reduces what THAT invoice still owes (customer balance); any
+  remainder is refunded. Walk-in / cash sale: refunded in full.
+- Every return has a number (RET-00001), stores credit + refund amounts and refund
+  method, who recorded it, and an audit entry. Duplicate submit saves once.
+- Returns on a voided sale are refused.
+
+Sale void / cancellation (Sales History -> Void, Pharmacy Admin only)
+- Reason required, audited. Stock comes back; the unpaid part leaves the customer's
+  balance; money paid at the counter is recorded as refunded. The bill stays in
+  history marked voided. Refused if already voided, if it has returns, or if
+  customer payments were applied to it (then use Returns instead).
+
+Customer payments (Customers -> Record Payment)
+- New form: amount (cannot exceed what the customer owes), method, reference
+  (required for bank/card/wallet), note. Receipt number CPR-00001.
+- Allocated FIFO: opening balance first, then the oldest invoices; the allocation
+  is stored. Double submit / double click saves once; two parallel payments of
+  the full balance: only one is accepted.
+- Older payments (before this release): `npm run db:review-customers` reports;
+  `-- --apply` writes FIFO allocations ONLY for customers whose stored balance
+  matches their records. Mismatches are listed for a person to review; nothing
+  is guessed. Customers holding a credit (older overpayment) are listed too.
+
+Customer ledger
+- Uses the recorded credit of new returns, shows receipt numbers, method and
+  reference of payments. Stored balance and ledger now agree for new activity.
+
+MRP
+- Stored separately on each batch and purchase line (purchase entry, medicine
+  form, Excel/CSV import, exports, purchase invoice, medicine and stock pages).
+- Existing stock keeps MRP empty (never copied from the selling price).
+- A later purchase without MRP keeps the batch's known MRP.
+- Selling price above MRP is FLAGGED (purchase entry, medicine form, import
+  warning, Stock page filter "Price above MRP", stock export status), not blocked.
+
+Billing hardening
+- Double-click / retry saves one bill (idempotency key).
+- Discount must be 0 .. bill subtotal; quantities whole numbers > 0; amount paid
+  >= 0; known payment method; archived medicines cannot be sold.
+- VAT on a bill is rounded to the paisa (before: could store e.g. 132.775).
+
+Security
+- Sales list, bill detail, new-bill response and customer detail no longer send
+  the cashier's full user record (it included the password hash and token
+  version) — only id and name.
+- Cashiers no longer receive purchase cost in customer-detail returns.
+- Internal database error text is no longer shown to users (logged on server).
+- Next.js 15.5.25 -> 15.5.28 (patch; fixes the critical image-optimizer RCE and
+  the cache-poisoning advisories); image optimizer switched off (unused).
+- Test safety: the test suite refuses any database whose name does not contain
+  the word "test", the application's own DATABASE_URL, or a non-local server.
+- "Clear demo data" can again remove customer adjustments and payment allocations
+  (only inside that typed-RESET transaction; elsewhere they stay undeletable).
+
+INDEPENDENT REVIEW (separate reviewer, read-only) — all findings fixed + tested
+- A return after a credit adjustment could credit already-settled money -> credit
+  now taken from what the invoice really still owes (FIFO replay).
+- Older full-price returns could cap a later return too low on a discounted bill
+  -> older returns are re-valued at the net rate exactly like the ledger.
+- A back-dated payment/adjustment could make ledger and stored balance differ ->
+  dates before the customer's latest transaction are refused.
+- Return/void at the same moment as a payment could deadlock -> lock order is
+  customer then sale, and the sale lock no longer blocks foreign-key checks.
+- Minor: bill total and customer due kept to the paisa; misleading ledger code
+  removed; the demo-reset exception now covers only customer adjustments and
+  payment allocations (subscription history can never be deleted).
+- Also found during final checks: the Customer Ledger and Stock Ledger pages could
+  show an older result when filters were changed quickly -> only the newest
+  response is shown now.
+
+DEPENDENCY AUDIT (npm audit: 12 -> 11 after the Next patch)
+- next (critical, fixed by 15.5.28). Remaining "moderate" on next is its bundled
+  PostCSS 8.4.31: only processes our own CSS at build time -> not exploitable here.
+- vitest / @vitest/mocker / tinypool (critical/moderate): development test tools,
+  not installed in or reachable from the running app. Upgrade = vitest 5 (major):
+  plan for the next maintenance release.
+- prisma / @prisma/config / deepmerge-ts (high): CLI configuration loading only,
+  inputs are our own config files -> not reachable by users. Fix = Prisma 7 (major):
+  separate upgrade project with full regression.
+- zod 3 (high, memory use on oversized constrained arrays): every API parses only
+  after login and arrays are capped; LAN-only. Fix = zod 4 (major, all schemas):
+  next maintenance release.
+- exceljs / uuid (moderate): exceljs only uses uuid v4 without a buffer; the
+  advisory affects v3/v5/v6 with a buffer -> not exploitable.
+- `npm audit fix --force` was deliberately NOT run (it would force major upgrades).
+
+DATABASE
+- One new forward-only migration: 20261014000000_sales_returns_payments_mrp
+  (new nullable/defaulted columns, one new table CustomerPaymentAllocation, CHECK
+  constraints, tenant triggers, append-only trigger; redefines append_only_row to
+  allow deletes only inside the demo-reset transaction). No existing row changes.
+- Rehearsed on copies of both sample databases (one still on the pre-M1
+  supplier-ledger version: all 11 pending migrations applied in order, structure
+  identical to a fresh install) and on a database shaped like a
+  shop that used the old version (old returns, old payments, an overpaid customer):
+  all existing rows byte-identical after migration, integrity IDENTICAL,
+  supplier reconciliation CLEAN, customer review flagged exactly the mismatched
+  customer. A second run of the migration fails harmlessly (already applied).
+
+DECISIONS STILL NEEDING CONFIRMATION
+- MRP ceiling: currently flag only. Confirm whether selling above MRP must be blocked.
+- Void rules: refused when a bill has returns or applied customer payments.
+- Refund of a return: default method Cash; refunds are recorded, not paid out by the app.
+- Login lockout thresholds (earlier question 10) — not implemented in this release.
+- LAN HTTPS: guide written (docs/LAN-HTTPS-SETUP.txt) but NOT verified on the
+  shop network.
+
+=====================================================================
+RELEASE CANDIDATE 2 — production security (branch fix/production-security,
+based on baa0349). Everything above is unchanged.
+=====================================================================
+Login-attempt protection
+- Failed sign-ins are counted in the database; reaching a limit locks sign-in
+  TEMPORARILY (default: 10 failures per username, 5 per username from one IP, 20
+  per IP, within 15 minutes -> locked for 15 minutes; all configurable, invalid
+  values fall back to the defaults). While locked, the password is not checked at
+  all. The answer is the same for existing and unknown usernames (no username
+  discovery), "Too many failed sign-in attempts. Please wait N minutes and try
+  again." with HTTP 429 and Retry-After. A successful sign-in clears the
+  username's counters, not the IP counter. Each lock is audited once
+  (LOGIN_LOCKED) and logged ([security] ...).
+- Per-IP limits only behind a trusted proxy (LOGIN_TRUSTED_PROXY_HOPS; AWS
+  Application Load Balancer = 1). Without a proxy X-Forwarded-For can be forged,
+  so it is ignored for limits. The audit log also records the trusted address.
+- An unknown username now takes as long as a wrong password (bcrypt comparison
+  against a dummy hash).
+- New table LoginThrottle, migration 20261015000000_login_throttle
+  (forward-only, additive, no existing row changes).
+Demo data tools
+- POST /api/seed (load demo data) and POST /api/reset (clear all shop data) are
+  refused in production (NODE_ENV=production) for everyone, administrators
+  included; no setting can switch them on. The Settings page no longer shows the
+  "Clear Demo Data" panel in production. Development and tests unchanged.
+First-time setup in production
+- npm run db:seed refuses to start in production unless ADMIN_INITIAL_PASSWORD
+  is set (12+ characters, not admin123); nothing is created otherwise.
+  Development keeps admin / admin123. (Super Admin already had this rule.)
+Documentation
+- DEPLOY-CONSOLIDATED-RELEASE.txt: rollback corrected (code-only rollback only
+  when the old version already has the multi-pharmacy update); it is the guide
+  for upgrading an existing shop computer.
+- New: AWS-FRESH-INSTALL-RUNBOOK.txt (fresh installation on AWS, single-AZ).

@@ -1,172 +1,97 @@
-// Shared permission model — pure TypeScript, no server/client-only imports, so it can be used
-// by API routes, server components, and client components alike.
+// Per-user permissions inside a pharmacy. Pure TypeScript (no server-only imports) so
+// API routes, the Users page and the menu all use the same rules.
 //
-// Permissions are stored per user as JSON:  { medicines: ["view","add"], reports: ["view"], profit: ["view"] }
-// ADMIN users ignore the stored value and always get everything.
+// * PHARMACY_ADMIN: always everything in their own pharmacy (stored value ignored).
+// * CASHIER: what the pharmacy admin ticks. A cashier with no saved permissions gets
+//   DEFAULT_CASHIER_PERMISSIONS: billing, sales history / reprint, customer returns,
+//   customers, medicine view/add and stock VIEW. Stock adjustment is OFF by default and
+//   must be granted explicitly by the Pharmacy Admin ("Stock adjustment" tick).
+// * SUPER_ADMIN: no pharmacy permissions at all (platform only).
+// Some things are never grantable to a cashier and stay admin-only: users, pharmacy
+// settings, audit log, voids, reconciliation, reset and demo data.
 
 export type Action = "view" | "add" | "edit" | "delete";
 
-// Which actions exist for each module. Only actions that map to a real feature/endpoint are listed.
 export const PERMISSION_MODULES = {
   dashboard: ["view"],
-  billing: ["view", "add"], // POS / new sale
+  billing: ["add"],
   salesHistory: ["view"],
-  returns: ["view", "add"], // customer returns
-  medicines: ["view", "add", "delete"],
-  stock: ["view", "edit"], // "edit" = manual stock adjustment
+  returns: ["view", "add"],
+  customers: ["view", "add", "edit", "delete"],
+  medicines: ["view", "add", "edit", "delete"],
+  stock: ["view", "edit"],
   purchases: ["view", "add"],
   purchaseReturns: ["view", "add"],
-  suppliers: ["view", "add", "edit", "delete"], // "edit" also covers recording payments to a supplier
-  customers: ["view", "add", "edit", "delete"], // "edit" also covers recording payments from a customer
+  suppliers: ["view", "add", "edit", "delete"],
+  supplierPayments: ["view", "add"],
   reports: ["view"],
-  // Financial/profit information: daily/monthly/yearly profit, profit in reports, buy-rate/cost data.
-  // Admin-only unless an admin explicitly grants it to a user.
   profit: ["view"],
+  export: ["view"],
 } as const satisfies Record<string, readonly Action[]>;
 
 export type ModuleKey = keyof typeof PERMISSION_MODULES;
 export type Permissions = Partial<Record<ModuleKey, Action[]>>;
-
 export const MODULE_KEYS = Object.keys(PERMISSION_MODULES) as ModuleKey[];
-export const ALL_ACTIONS: Action[] = ["view", "add", "edit", "delete"];
 
-export function actionsFor(module: ModuleKey): readonly Action[] {
-  return PERMISSION_MODULES[module];
-}
+/** Labels shown on the Users page (visible names, no guessing). */
+export const MODULE_LABELS: Record<ModuleKey, string> = {
+  dashboard: "Dashboard",
+  billing: "Billing (new sale)",
+  salesHistory: "Sales history / reprint",
+  returns: "Customer returns",
+  customers: "Customers (edit includes receiving payments)",
+  medicines: "Medicines",
+  stock: "Stock (edit = stock adjustment, reason required)",
+  purchases: "Purchases",
+  purchaseReturns: "Purchase returns",
+  suppliers: "Suppliers (Party)",
+  supplierPayments: "Supplier payments",
+  reports: "Reports",
+  profit: "Cost price & profit",
+  export: "Export to Excel / CSV (only data this user may view)",
+};
 
-/** Everything, including profit. This is what an ADMIN gets. */
+/** Default cashier access. Stock adjustment (stock: edit) is deliberately not included. */
+export const DEFAULT_CASHIER_PERMISSIONS: Permissions = {
+  dashboard: ["view"],
+  billing: ["add"],
+  salesHistory: ["view"],
+  returns: ["view", "add"],
+  customers: ["view", "add", "edit", "delete"],
+  medicines: ["view", "add"],
+  stock: ["view"],
+};
+
 export function fullPermissions(): Permissions {
   const out: Permissions = {};
   for (const m of MODULE_KEYS) out[m] = [...PERMISSION_MODULES[m]];
   return out;
 }
 
-/** Full access to operational modules, but NOT profit/financial info. Handy preset for trusted staff. */
-export function allExceptProfit(): Permissions {
-  const out = fullPermissions();
-  delete out.profit;
-  return out;
-}
-
-/**
- * What a normal user gets when an admin hasn't customised their permissions yet
- * (e.g. accounts created before this feature existed). Deliberately least-privilege.
- */
-export const DEFAULT_USER_PERMISSIONS: Permissions = {
-  dashboard: ["view"],
-  billing: ["view", "add"],
-  salesHistory: ["view"],
-  medicines: ["view"],
-  stock: ["view"],
-  customers: ["view", "add"],
-};
-
-export function defaultUserPermissions(): Permissions {
-  const out: Permissions = {};
-  for (const m of MODULE_KEYS) {
-    const a = DEFAULT_USER_PERMISSIONS[m];
-    if (a) out[m] = [...a];
-  }
-  return out;
-}
-
-/**
- * Turn untrusted input into a clean Permissions object:
- *  - unknown modules / actions are dropped
- *  - actions a module doesn't support are dropped
- *  - add/edit/delete imply view (you can't add to something you can't open)
- *  - modules with no actions are omitted
- */
+/** Keep only known modules/actions (anything else is dropped, never trusted). */
 export function sanitizePermissions(input: unknown): Permissions {
   const out: Permissions = {};
   if (!input || typeof input !== "object" || Array.isArray(input)) return out;
-  const raw = input as Record<string, unknown>;
   for (const m of MODULE_KEYS) {
-    const list = raw[m];
-    if (!Array.isArray(list)) continue;
-    const allowed = new Set<Action>();
-    for (const a of list) {
-      if ((PERMISSION_MODULES[m] as readonly string[]).includes(a as string)) allowed.add(a as Action);
-    }
-    if (allowed.size === 0) continue;
-    allowed.add("view");
-    // keep a stable order: view, add, edit, delete
-    out[m] = ALL_ACTIONS.filter((a) => allowed.has(a));
+    const raw = (input as Record<string, unknown>)[m];
+    if (!Array.isArray(raw)) continue;
+    const allowed = PERMISSION_MODULES[m] as readonly string[];
+    const acts = [...new Set(raw.filter((a): a is Action => typeof a === "string" && allowed.includes(a)))];
+    // "add/edit/delete" without "view" would be meaningless: viewing is implied.
+    if (acts.length && allowed.includes("view") && !acts.includes("view")) acts.unshift("view");
+    if (acts.length) out[m] = acts;
   }
   return out;
 }
 
-/** Effective permissions for a user record. `stored` is the raw JSON column (may be null). */
-export function resolvePermissions(role: "ADMIN" | "CASHIER", stored: unknown): Permissions {
-  if (role === "ADMIN") return fullPermissions();
-  if (stored === null || stored === undefined) return defaultUserPermissions();
-  return sanitizePermissions(stored);
+export type Role = "SUPER_ADMIN" | "PHARMACY_ADMIN" | "CASHIER";
+
+export function resolvePermissions(role: Role, stored: unknown): Permissions {
+  if (role === "PHARMACY_ADMIN") return fullPermissions();
+  if (role !== "CASHIER") return {};
+  return stored == null ? { ...DEFAULT_CASHIER_PERMISSIONS } : sanitizePermissions(stored);
 }
 
-export function can(perms: Permissions | null | undefined, module: ModuleKey, action: Action = "view"): boolean {
-  return !!perms && (perms[module]?.includes(action) ?? false);
-}
-
-export type PermissionCheck = readonly [ModuleKey, Action];
-
-export function canAny(perms: Permissions | null | undefined, checks: readonly PermissionCheck[]): boolean {
-  return checks.some(([m, a]) => can(perms, m, a));
-}
-
-/** Profit figures (and per-sale cost data that would reveal them). Admin-only unless granted. */
-export function canSeeProfit(perms: Permissions | null | undefined): boolean {
-  return can(perms, "profit", "view");
-}
-
-/**
- * Buy-rate (cost price) visibility. Cost prices + selling prices reveal profit, so they're
- * treated as financial data: visible with the Profit permission, or to people whose job is
- * purchasing (Purchases / Purchase Returns), where buy rates ARE the data they manage.
- */
-export function canSeeCostPrices(perms: Permissions | null | undefined): boolean {
-  return canAny(perms, [
-    ["profit", "view"],
-    ["purchases", "view"],
-    ["purchaseReturns", "view"],
-  ]);
-}
-
-/** Sidebar / landing order. Used to pick a sensible first page for a user. */
-export const ROUTE_ORDER: { module: ModuleKey; href: string }[] = [
-  { module: "dashboard", href: "/" },
-  { module: "billing", href: "/billing" },
-  { module: "medicines", href: "/medicines" },
-  { module: "stock", href: "/stock" },
-  { module: "purchases", href: "/purchases" },
-  { module: "purchaseReturns", href: "/purchase-returns" },
-  { module: "suppliers", href: "/suppliers" },
-  { module: "customers", href: "/customers" },
-  { module: "salesHistory", href: "/sales-history" },
-  { module: "returns", href: "/returns" },
-  { module: "reports", href: "/reports" },
-];
-
-/** First page the user is allowed to open, or null if they have none. */
-export function firstAllowedPath(perms: Permissions | null | undefined): string | null {
-  const hit = ROUTE_ORDER.find((r) => can(perms, r.module, "view"));
-  return hit ? hit.href : null;
-}
-
-// ---- Response redaction -------------------------------------------------------------------
-
-const COST_KEYS = new Set(["purchaseRate"]);
-
-/** Recursively strips buy-rate fields from an API payload (arrays, nested objects; Dates preserved). */
-export function omitCostFields<T>(value: T): T {
-  if (Array.isArray(value)) return value.map((v) => omitCostFields(v)) as unknown as T;
-  if (value instanceof Date) return value;
-  if (value && typeof value === "object") {
-    const out: Record<string, unknown> = {};
-    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
-      if (COST_KEYS.has(k)) continue;
-      out[k] = omitCostFields(v);
-    }
-    return out as T;
-  }
-  return value;
+export function allows(perms: Permissions, module: ModuleKey, action: Action): boolean {
+  return !!perms[module]?.includes(action);
 }

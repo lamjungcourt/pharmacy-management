@@ -1,8 +1,10 @@
+import { requireTenant } from "@/lib/tenant";
 import { NextResponse } from "next/server";
-import { db } from "@/lib/prisma";
 import { apiError } from "@/lib/api-error";
 
 export async function GET(req: Request) {
+  try {
+  const { db } = await requireTenant({ perm: ["customers", "view"] });
   const { searchParams } = new URL(req.url);
   const q = searchParams.get("q") ?? "";
   const includeInactive = searchParams.get("includeInactive") === "1";
@@ -16,10 +18,14 @@ export async function GET(req: Request) {
     orderBy: { name: "asc" },
   });
   return NextResponse.json(customers);
+  } catch (e) {
+    return apiError(e);
+  }
 }
 
 export async function POST(req: Request) {
   try {
+    const { db, pharmacyId } = await requireTenant({ perm: ["customers", "add"] });
     const b = await req.json();
     if (!b.name) {
       const e = new Error("Name is required") as Error & { status?: number };
@@ -29,6 +35,7 @@ export async function POST(req: Request) {
     const openingBalance = Number(b.openingBalance ?? b.dueAmount ?? 0);
     const customer = await db.customer.create({
       data: {
+        pharmacyId,
         name: b.name,
         phone: b.phone || undefined,
         address: b.address || undefined,

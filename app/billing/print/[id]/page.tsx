@@ -39,6 +39,9 @@ export default function PrintInvoice({ params }: { params: Promise<{ id: string 
   const [sale, setSale] = useState<Sale | null>(null);
   const [settings, setSettings] = useState<Settings | null>(null);
   const [error, setError] = useState("");
+  // Pharmacy payment QR (optional). undefined = still loading; null = none / unavailable.
+  const [qr, setQr] = useState<string | null | undefined>(undefined);
+  const [qrReady, setQrReady] = useState(false);
 
   useEffect(() => {
     fetch(`/api/sales/${id}`)
@@ -55,11 +58,26 @@ export default function PrintInvoice({ params }: { params: Promise<{ id: string 
   }, [id]);
 
   useEffect(() => {
-    if (sale) {
+    fetch("/api/settings/payment-qr")
+      .then((r) => (r.ok ? r.json() : null))
+      .then((j) => setQr(j?.qr ?? null))
+      .catch(() => setQr(null)); // no QR: the bill prints exactly as before
+  }, []);
+
+  // Print once the bill is loaded and the QR (if any) has finished loading, so the QR
+  // is never missing from the paper. A QR that fails to load never blocks printing.
+  const readyToPrint = !!sale && qr !== undefined && (qr === null || qrReady);
+  useEffect(() => {
+    if (readyToPrint) {
       const t = setTimeout(() => window.print(), 300);
       return () => clearTimeout(t);
     }
-  }, [sale]);
+  }, [readyToPrint]);
+  useEffect(() => {
+    if (!qr || qrReady) return;
+    const t = setTimeout(() => setQrReady(true), 3000);
+    return () => clearTimeout(t);
+  }, [qr, qrReady]);
 
   if (error) return <section><p className="notice error">{error}</p></section>;
   if (!sale || !settings) return <section><p>Loading invoice…</p></section>;
@@ -116,11 +134,17 @@ export default function PrintInvoice({ params }: { params: Promise<{ id: string 
         <div className="invoiceTotals">
           <p>Subtotal: Rs. {sale.subtotal.toFixed(2)}</p>
           <p>Discount: Rs. {sale.discount.toFixed(2)}</p>
-          <p>VAT: Rs. {sale.tax.toFixed(2)}</p>
+          {sale.tax > 0 ? <p>VAT: Rs. {sale.tax.toFixed(2)}</p> : <p>VAT: not applied</p>}
           <h2>Total: Rs. {sale.total.toFixed(2)}</h2>
           <p>Paid ({sale.paymentMethod}): Rs. {sale.paid.toFixed(2)}</p>
           <p>Change: Rs. {sale.change.toFixed(2)}</p>
         </div>
+        {qr && (
+          <div className="invoiceQr" data-testid="invoice-qr" style={{ textAlign: "center", margin: "14px 0 4px" }}>
+            <img src={qr} alt="Payment QR code" onLoad={() => setQrReady(true)} onError={() => setQrReady(true)} style={{ width: 140, height: 140, objectFit: "contain" }} />
+            <p style={{ margin: "4px 0 0", fontSize: 13 }}>Scan to pay</p>
+          </div>
+        )}
         <p className="invoiceFooter">Thank you for your purchase. Please retain this receipt.</p>
       </div>
     </section>

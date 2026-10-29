@@ -1,13 +1,16 @@
 import { NextResponse } from "next/server";
-import { db } from "@/lib/prisma";
-import { getSession, requireSession } from "@/lib/auth";
-import { apiError } from "@/lib/api-error";
-import { isAdminSession, redactSaleItemForRole } from "@/lib/authz";
-import type { Prisma } from "@prisma/client";
+import { requireTenant } from "@/lib/tenant";
+import { apiError, readJson, requireJson } from "@/lib/api-error";
+import { z } from "zod";
+import { optionalText, parseOrThrow } from "@/lib/validation/common";
+import { recordSaleReturn } from "@/lib/sales-money";
+import { canSeeCost, redactSaleItemForRole } from "@/lib/authz";
 
 export async function GET() {
-  const session = await getSession();
-  const admin = isAdminSession(session);
+  try {
+  const session = await requireTenant({ perm: ["returns", "view"] });
+  const db = session.db;
+  const admin = canSeeCost(session);
   const returns = await db.return.findMany({
     include: {
       sale: { select: { invoiceNo: true } },
@@ -25,59 +28,43 @@ export async function GET() {
         items: r.items.map((it) => ({ ...it, saleItem: redactSaleItemForRole(it.saleItem as any, admin) })),
       }));
   return NextResponse.json(safe);
+  } catch (e) {
+    return apiError(e);
+  }
 }
 
+const returnInput = z.object({
+  invoiceNo: z.string({ required_error: "invoiceNo is required" }).trim().min(1, "invoiceNo is required").max(100),
+  items: z
+    .array(z.object({ saleItemId: z.coerce.number().int().positive(), quantity: z.coerce.number() }), { required_error: "Add at least one item to return" })
+    .min(1, "Add at least one item to return")
+    .max(500),
+  reason: optionalText(500),
+  refundMethod: z.union([z.enum(["CASH", "CARD", "BANK", "WALLET"]), z.null(), z.undefined(), z.literal("")]).transform((v) => (v ? v : null)),
+  idempotencyKey: z.union([z.string().trim().min(8).max(100), z.null(), z.undefined()]).transform((v) => v ?? null),
+});
+
+// Sale return. Valued at the bill's net rate (discount and VAT share), never more than
+// what is left to return; on a credit sale it first reduces what that invoice still
+// owes, the rest is refunded (cash refund recorded and audited). See lib/sales-money.ts.
 export async function POST(req: Request) {
   try {
-    const session = await requireSession();
-    const b = await req.json();
-    const sale = await db.sale.findFirst({
-      where: { invoiceNo: b.invoiceNo },
-      include: { items: true },
+    const session = await requireTenant({ perm: ["returns", "add"] });
+    const db = session.db;
+    requireJson(req);
+    const b = parseOrThrow(returnInput, await readJson(req));
+    const out = await db.$transaction((tx) =>
+      recordSaleReturn(tx, { id: session.id, username: session.username, role: session.role, pharmacyId: session.pharmacyId }, { ...b, request: req })
+    );
+    const result = await db.return.findUniqueOrThrow({
+      where: { id: out.ret.id },
+      include: { sale: { select: { invoiceNo: true, customerId: true } }, items: { include: { saleItem: { include: { medicine: true } } } } },
     });
-    if (!sale) {
-      const e = new Error("Invoice not found") as Error & { status?: number };
-      e.status = 404;
-      throw e;
-    }
-    const result = await db.$transaction(async (tx: Prisma.TransactionClient) => {
-      let totalAmount = 0;
-      const items: { saleItemId: number; quantity: number; amount: number }[] = [];
-      for (const line of b.items as { saleItemId: number; quantity: number }[]) {
-        const saleItem = sale.items.find((i) => i.id === Number(line.saleItemId));
-        if (!saleItem) throw new Error("Sale item not found on this invoice");
-        const qty = Number(line.quantity);
-        if (qty <= 0 || qty > saleItem.quantity) throw new Error(`Invalid return quantity for item #${saleItem.id}`);
-        const amount = qty * saleItem.sellingRate;
-        totalAmount += amount;
-        items.push({ saleItemId: saleItem.id, quantity: qty, amount });
-        const updatedBatch = await tx.medicineBatch.update({ where: { id: saleItem.batchId }, data: { quantity: { increment: qty } } });
-        await tx.stockTransaction.create({
-          data: {
-            medicineId: saleItem.medicineId,
-            batchId: saleItem.batchId,
-            type: "RETURN",
-            quantity: qty,
-            quantityIn: qty,
-            balanceAfter: updatedBatch.quantity,
-            reference: sale.invoiceNo,
-            customerId: sale.customerId ?? undefined,
-            saleId: sale.id,
-            userId: session.id,
-          },
-        });
-      }
-      if (!items.length) throw new Error("At least one return line is required");
-      return tx.return.create({
-        data: { saleId: sale.id, reason: b.reason || undefined, totalAmount, items: { create: items } },
-        include: { items: { include: { saleItem: { include: { medicine: true } } } } },
-      });
-    });
-    const admin = isAdminSession(session);
+    const admin = canSeeCost(session);
     const safeResult = admin
       ? result
       : { ...result, items: result.items.map((it) => ({ ...it, saleItem: redactSaleItemForRole(it.saleItem as any, admin) })) };
-    return NextResponse.json(safeResult, { status: 201 });
+    return NextResponse.json({ ...safeResult, replayed: out.replayed }, { status: out.replayed ? 200 : 201 });
   } catch (e) {
     return apiError(e);
   }

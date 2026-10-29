@@ -21,7 +21,7 @@ export default function MedicineDetail({ params }: { params: Promise<{ id: strin
 
   useEffect(() => { load(); }, [id]);
   useEffect(() => {
-    fetch("/api/auth/me").then((r) => (r.ok ? r.json() : null)).then((me) => setIsAdmin(me?.role === "ADMIN"));
+    fetch("/api/auth/me").then((r) => (r.ok ? r.json() : null)).then((me) => setIsAdmin(!!me?.permissions?.profit?.includes("view")));
   }, []);
 
   if (error) return <section><p className="notice error">{error}</p></section>;
@@ -34,6 +34,10 @@ export default function MedicineDetail({ params }: { params: Promise<{ id: strin
     <section>
       <p><Link href="/medicines">← Medicines</Link></p>
       <h1>{medicine.name} {!medicine.isActive && <span className="notice error" style={{ padding: "2px 8px", fontSize: 12 }}>Archived</span>}</h1>
+      <div className="toolbar">
+        <Link className="ghost" href={`/stock/ledger?medicine=${medicine.id}`}>📑 Stock ledger</Link>
+        <a className="ghost" href={`/stock/ledger?medicine=${medicine.id}&autoprint=1`} target="_blank" rel="noreferrer">🖨️ Print stock ledger</a>
+      </div>
       <div className="panel">
         <div className="grid" style={{ gridTemplateColumns: "1fr 1fr 1fr" }}>
           <p><b>Generic:</b> {medicine.genericName || "—"}</p>
@@ -66,7 +70,7 @@ export default function MedicineDetail({ params }: { params: Promise<{ id: strin
           )}
           <table>
             <thead>
-              <tr><th>Batch</th><th>Expiry</th><th>Qty</th>{isAdmin && <th>Buy</th>}<th>Sell</th><th>Supplier</th></tr>
+              <tr><th>Batch</th><th>Expiry</th><th>Qty</th>{isAdmin && <th>Buy</th>}<th>Sell</th><th>MRP</th><th>Supplier</th></tr>
             </thead>
             <tbody>
               {medicine.batches.map((b: any) => (
@@ -75,11 +79,12 @@ export default function MedicineDetail({ params }: { params: Promise<{ id: strin
                   <td>{new Date(b.expiryDate).toLocaleDateString()}</td>
                   <td>{b.quantity}</td>
                   {isAdmin && <td>{b.purchaseRate}</td>}
-                  <td>{b.sellingRate}</td>
+                  <td>{b.sellingRate}{b.mrp != null && b.sellingRate > b.mrp && <span className="badge warn" style={{ marginLeft: 6 }}>above MRP</span>}</td>
+                  <td>{b.mrp ?? "—"}</td>
                   <td>{b.supplier ? (isAdmin ? <Link href={`/suppliers/${b.supplier.id}`}>{b.supplier.name}</Link> : b.supplier.name) : "—"}</td>
                 </tr>
               ))}
-              {!medicine.batches.length && <tr><td colSpan={isAdmin ? 6 : 5}>No batches yet.</td></tr>}
+              {!medicine.batches.length && <tr><td colSpan={isAdmin ? 7 : 6}>No batches yet.</td></tr>}
             </tbody>
           </table>
         </div>

@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { verifySessionToken, SESSION_COOKIE } from "@/lib/auth";
+import { verifySessionToken, SESSION_COOKIE } from "@/lib/session";
 
 const PUBLIC_PATHS = ["/login", "/api/auth/login"];
 
@@ -26,27 +26,34 @@ export async function middleware(req: NextRequest) {
     return NextResponse.redirect(loginUrl);
   }
 
-  // Admin-only areas.
-  // Purchases/Suppliers/Purchase-Returns/Reports/Dashboard-stock-value all carry cost
-  // (purchaseRate) or profit figures. Restricting the whole module server-side — not just
-  // hiding it in the UI — is what satisfies "profit information must be admin only" even
-  // against direct API calls, crafted requests, or a modified frontend.
-  const adminOnly = [
-    "/users", "/api/users",
-    "/api/seed",
-    "/settings", "/api/settings",
-    "/purchases", "/api/purchases",
-    "/purchase-returns", "/api/purchase-returns",
-    "/suppliers", "/api/suppliers",
-    "/reports", "/api/reports",
-  ];
-  if (adminOnly.some((p) => pathname === p || pathname.startsWith(p + "/")) && session.role !== "ADMIN") {
-    if (pathname.startsWith("/api/")) {
-      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
-    }
-    return NextResponse.redirect(new URL("/", req.url));
-  }
+  const deny = (to: string) =>
+    pathname.startsWith("/api/") ? NextResponse.json({ error: "Forbidden" }, { status: 403 }) : NextResponse.redirect(new URL(to, req.url));
+  const under = (paths: string[]) => paths.some((p) => pathname === p || pathname.startsWith(p + "/"));
 
+  // Routing only — every API re-checks role, pharmacy, permissions and session version
+  // against the database (lib/tenant.ts). Token role here just sends people to the right
+  // area early.
+  // Platform (Super Admin) area.
+  if (under(["/platform", "/api/platform"])) {
+    return session.role === "SUPER_ADMIN" ? NextResponse.next() : deny("/");
+  }
+  // A Super Admin has no pharmacy: keep them in the platform area.
+  if (session.role === "SUPER_ADMIN") {
+    if (under(["/api"]) || under(["/support", "/change-password"])) return NextResponse.next();
+    return NextResponse.redirect(new URL("/platform", req.url));
+  }
+  // Pharmacy-admin-only areas. Module pages (purchases, suppliers, reports...) are
+  // permission-based and checked by their APIs, so they are not listed here.
+  const adminOnly = ["/users", "/api/users", "/api/seed", "/api/reset", "/settings", "/api/admin", "/audit", "/api/audit"];
+  if (under(adminOnly) && session.role !== "PHARMACY_ADMIN") return deny("/");
+
+  // Pages: hand the path to the root layout, which checks the user's live permissions
+  // (from the database) and redirects before rendering (lib/page-access.ts).
+  if (!pathname.startsWith("/api/")) {
+    const headers = new Headers(req.headers);
+    headers.set("x-pathname", pathname);
+    return NextResponse.next({ request: { headers } });
+  }
   return NextResponse.next();
 }
 

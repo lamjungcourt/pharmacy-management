@@ -1,6 +1,9 @@
 "use client";
 import { useEffect, useState } from "react";
 import Link from "next/link";
+import PartyEditModal from "@/components/PartyEditModal";
+import { useCanEdit } from "@/components/useCanEdit";
+import CustomerPaymentModal, { type CustomerPaymentResult } from "@/components/CustomerPaymentModal";
 
 type Customer = { id: number; name: string; phone?: string; address?: string; panVat?: string; dueAmount: number };
 
@@ -9,6 +12,9 @@ export default function CustomersPage() {
   const [q, setQ] = useState("");
   const [f, setF] = useState({ name: "", phone: "", address: "", panVat: "", dueAmount: "" });
   const [msg, setMsg] = useState("");
+  const [editing, setEditing] = useState<Customer | null>(null);
+  const [paying, setPaying] = useState<Customer | null>(null);
+  const canEdit = useCanEdit("customers");
 
   const load = () => fetch("/api/customers?q=" + encodeURIComponent(q)).then((r) => r.json()).then(setRows);
   useEffect(() => {
@@ -43,22 +49,10 @@ export default function CustomersPage() {
     load();
   }
 
-  async function pay(c: Customer) {
-    const amountStr = prompt(`Cash received from ${c.name} (current due: Rs. ${c.dueAmount.toFixed(2)}):`);
-    if (!amountStr) return;
-    const amount = Number(amountStr);
-    if (!amount || amount <= 0) return;
-    const r = await fetch(`/api/customers/${c.id}/pay`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ amount }),
-    });
-    const j = await r.json();
-    if (!r.ok) {
-      setMsg(j.error ?? "Payment failed");
-      return;
-    }
-    setMsg(`✅ Recorded Rs. ${amount.toFixed(2)} received from ${c.name}`);
+  function paid(c: Customer, p: CustomerPaymentResult) {
+    setPaying(null);
+    const where = p.allocations.map((a) => `${a.sale?.invoiceNo ?? "opening balance"} Rs. ${a.amount.toFixed(2)}`).join(", ");
+    setMsg(`✅ Receipt ${p.paymentNo}: Rs. ${p.amount.toFixed(2)} received from ${c.name}${where ? ` — applied to ${where}` : ""}`);
     load();
   }
 
@@ -96,8 +90,11 @@ export default function CustomersPage() {
                 <td>{c.panVat ?? "—"}</td>
                 <td>{c.dueAmount > 0 ? <b style={{ color: "#c0392b" }}>Rs. {c.dueAmount.toFixed(2)}</b> : c.dueAmount < 0 ? <b style={{ color: "#27ae60" }}>Advance Rs. {Math.abs(c.dueAmount).toFixed(2)}</b> : "Rs. 0.00"}</td>
                 <td className="rowActions">
-                  {c.dueAmount > 0 && <button className="ghost" onClick={() => pay(c)}>Record Payment</button>}
+                  {c.dueAmount > 0 && <button className="ghost" onClick={() => { setMsg(""); setPaying(c); }} data-testid={`pay-customer-${c.id}`}>Record Payment</button>}
+                  {canEdit && <button className="ghost" onClick={() => setEditing(c)} data-testid={`edit-customer-${c.id}`}>✏️ Edit</button>}
                   <Link href={`/customers/${c.id}`} className="ghost" style={{ padding: "7px 10px", fontSize: 13, borderRadius: 8, textDecoration: "none" }}>View</Link>
+                  <Link href={`/customers/ledger?customer=${c.id}`} className="ghost" style={{ padding: "7px 10px", fontSize: 13, borderRadius: 8, textDecoration: "none" }}>📒 Ledger</Link>
+                  <a href={`/customers/ledger/print?customer=${c.id}&autoprint=1`} target="_blank" rel="noreferrer" className="ghost" style={{ padding: "7px 10px", fontSize: 13, borderRadius: 8, textDecoration: "none" }}>🖨️ Print ledger</a>
                   <button className="ghost danger" onClick={() => remove(c.id, c.name)}>Remove</button>
                 </td>
               </tr>
@@ -105,6 +102,15 @@ export default function CustomersPage() {
           </tbody>
         </table>
       </div>
+      {paying && <CustomerPaymentModal customer={paying} onClose={() => setPaying(null)} onSaved={(p) => paid(paying, p)} />}
+      {editing && (
+        <PartyEditModal
+          kind="customer"
+          record={editing}
+          onClose={() => setEditing(null)}
+          onSaved={(u) => { setEditing(null); setMsg(`✅ Customer '${u.name}' updated.`); load(); }}
+        />
+      )}
     </section>
   );
 }

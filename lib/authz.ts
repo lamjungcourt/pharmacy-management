@@ -1,7 +1,11 @@
-import { SessionUser } from "./auth";
+import { allows, type Permissions } from "./permissions";
 
-export function isAdminSession(session: SessionUser | null): boolean {
-  return !!session && session.role === "ADMIN";
+/**
+ * May this user see cost prices, profit and stock valuation? Pharmacy admins always;
+ * a cashier only with the "Cost price & profit" permission.
+ */
+export function canSeeCost(user: { permissions: Permissions } | null): boolean {
+  return !!user && allows(user.permissions, "profit", "view");
 }
 
 /**

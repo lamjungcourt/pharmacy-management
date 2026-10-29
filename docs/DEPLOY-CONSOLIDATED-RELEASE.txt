@@ -1,0 +1,113 @@
+DEPLOYMENT — consolidated release (returns/void/payments/MRP/security)
+=====================================================================
+Release: see the release zip name for the commit.
+This guide is for UPGRADING AN EXISTING INSTALLATION on a shop computer (Windows,
+NSSM). A fresh installation on AWS follows docs/AWS-FRESH-INSTALL-RUNBOOK.txt instead.
+Do these in order on the customer's computer. STOP if any step fails.
+Nothing here runs automatically. The REAL database is changed only in step 6.
+Everything before step 6 runs on a RESTORED COPY, so a problem is found on the copy.
+
+Names used below (replace with the real ones):
+  <user>      PostgreSQL user          <database>  the real shop database
+  OLD folder  the app folder in use    NEW folder  a copy with the release files
+
+0. Before the visit
+   - Bring the release zip and this file. Note the current app folder name and
+     check the zip SHA-256 against the value given with the release.
+
+1. Stop use and back up
+   - Ask staff to stop billing. Stop the app service (NSSM).
+   - Database backup (custom format):
+       pg_dump -U <user> -h localhost -Fc -f pharmacy-before-release.dump <database>
+   - Copy the whole OLD app folder to pharmacy-app-OLD-backup (keeps its .env).
+
+2. Restore the backup into a COPY (proves the backup works)
+   - createdb -U <user> pharmacy_rehearsal
+   - pg_restore -U <user> -d pharmacy_rehearsal pharmacy-before-release.dump
+     must finish without errors.
+
+3. Rehearse the whole upgrade on the COPY (never on the real database)
+   - Make the NEW folder: copy the OLD folder, then unzip the release files over it.
+   - In the NEW folder's .env, set DATABASE_URL to pharmacy_rehearsal
+     (same server, user and password; only the database name changes).
+     Double-check the name before every command in this step.
+   - npm install
+   - npm run db:migrate:status
+       Shows which migrations the copy already has. If it reports that the
+       database has no migration history or that migrations are missing/failed
+       in a way not listed below, STOP and send the output for review
+       (the database must be baselined first, see README).
+   - npm run platform:verify-integrity -- --save rehearsal-before.json
+     (works before the migration. db:reconcile-suppliers and db:review-customers
+     of THIS release need the new columns: run them only after the migration.)
+   - npm run db:migrate:deploy
+       New in this release: 20261014000000_sales_returns_payments_mrp and
+       20261015000000_login_throttle
+       Earlier updates not yet installed are applied first, in order (e.g. a
+       shop still on the supplier-ledger version gets 20261008000000 through
+       20261015000000; this exact path was rehearsed on a copy of such a shop).
+   - npm run platform:verify-integrity -- --compare rehearsal-before.json
+       must print RESULT: IDENTICAL
+   - npm run db:reconcile-suppliers    must print RESULT: CLEAN
+   - npm run db:review-customers       (read-only) write down the customers it
+       lists; they need a person to review (older returns/overpayments).
+   - npm run build, then start the NEW app by hand (npm run start) and smoke test
+     ON THE COPY: log in as admin, make a small test bill, print it, return one
+     unit, void a test bill, record a small customer payment, open the Customer
+     Ledger. Stop the app.
+   - Keep pharmacy_rehearsal until the release is accepted (drop it later).
+
+4. Record the "before" picture of the REAL database
+   - In the NEW folder's .env, set DATABASE_URL back to the REAL <database>.
+   - npm run platform:verify-integrity -- --save real-before.json
+   - npm run db:migrate:status   must show the same pending migrations as the
+     copy did in step 3 (if not, STOP).
+
+5. Build the NEW folder against the real configuration
+   - npm run build
+
+6. Apply the migrations to the REAL database (forward-only, additive)
+   - npm run db:migrate:deploy
+
+7. Check nothing changed in the existing data
+   - npm run platform:verify-integrity -- --compare real-before.json
+     must print RESULT: IDENTICAL
+   - npm run db:reconcile-suppliers   must print RESULT: CLEAN
+   - npm run db:review-customers      (read-only) must list the same customers as
+     on the copy in step 3.
+   - Do NOT run "db:review-customers -- --apply" during the deployment. It is a
+     separate decision for the owner after the listed customers are reviewed
+     (it only writes FIFO allocation rows for older payments of customers whose
+     figures agree exactly; it never changes payments, sales or balances).
+
+8. Switch over and check (read-only on the real data)
+   - Point the NSSM service at the NEW folder and start it.
+   - Log in as admin. Open Dashboard, Billing (do not save), Sales History, a
+     customer's ledger, a purchase invoice, Stock. Do NOT make test bills,
+     returns, voids or payments on the real data: they are permanent records.
+     These actions were already tested on the copy in step 3.
+   - Let staff resume billing.
+
+Rollback (if anything is wrong)
+-------------------------------
+- Before step 6: nothing in the real database has changed. Start the service on
+  the OLD folder again.
+- Code only (after step 6) — ONLY possible if the OLD version already includes the
+  multi-pharmacy update, i.e. step 3's migrate:status listed NO 20261008...
+  migration as pending. Then: stop the service, point it at the OLD folder, start.
+  The migrations of this release (20261011..20261015) are additive and the previous
+  release works on them (tested: f778b13, 332/332 tests on the migrated structure).
+  NOTE: returns, voids and payments recorded by the NEW version stay in the data;
+  the old version would not apply their money effects again, but review them.
+- If step 3 listed any 20261008... migration (the shop ran an older version), a
+  code-only rollback is NOT possible: that old version cannot work on the migrated
+  database (tested: the supplier-ledger version fails 108 of its 136 tests there,
+  its writes are refused by the multi-pharmacy rules). The ONLY rollback is the
+  full rollback below.
+- Full rollback (data, after step 6): do NOT drop the real database. Stop the
+  service, then restore the backup into a new database:
+     createdb -U <user> pharmacy_rollback
+     pg_restore -U <user> -d pharmacy_rollback pharmacy-before-release.dump
+  In the OLD folder's .env set DATABASE_URL to pharmacy_rollback and start the
+  service on the OLD folder. Keep the failed database untouched for investigation.
+  Anything entered after step 1 is not in the restored copy.

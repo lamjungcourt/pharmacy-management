@@ -88,3 +88,127 @@ nav a{display:flex;align-items:center}
   section{padding:0}
   .invoice{border:none;box-shadow:none;padding:0}
 }
+
+/* ---- Language switcher ---- */
+.langSwitch{display:flex;gap:6px;margin:-10px 0 18px}
+.langSwitch .langBtn{flex:1;padding:7px 4px;font-size:12px;font-weight:600;border-radius:7px;cursor:pointer;background:rgba(255,255,255,.08);color:#cfe0f7;border:1px solid rgba(255,255,255,.18)}
+.langSwitch .langBtn.active{background:#1769e0;color:white;border-color:#1769e0}
+.langSwitch .langBtn:hover{background:rgba(255,255,255,.18)}
+.langSwitch .langBtn.active:hover{background:#1769e0}
+.loginCard .langSwitch{margin:0 0 4px}
+.loginCard .langSwitch .langBtn{background:#f2f4f7;color:#344054;border:1px solid #d0d5dd}
+.loginCard .langSwitch .langBtn.active{background:#1769e0;color:white;border-color:#1769e0}
+.langSwitchCompact{max-width:160px}
+
+/* ---- Supplier ledger & payments ---- */
+.money-due{color:#c0392b;font-weight:700}
+.money-advance{color:#027a48;font-weight:700}
+.muted{color:#667085;font-size:13px}
+.badge{display:inline-block;padding:2px 8px;border-radius:999px;font-size:12px;font-weight:600;background:#f2f4f7;color:#344054}
+.badge.ok{background:#ecfdf3;color:#027a48}
+.badge.warn{background:#fffaeb;color:#b54708}
+.badge.void{background:#fef3f2;color:#b42318}
+.tabs{display:flex;gap:6px;flex-wrap:wrap;margin:18px 0 0;border-bottom:1px solid #e4e8ef}
+.tab{background:none;color:#475467;border:0;border-bottom:2px solid transparent;border-radius:0;padding:10px 14px;font-weight:600}
+.tab.active{color:#1769e0;border-bottom-color:#1769e0}
+.cards.six{grid-template-columns:repeat(6,1fr)}
+.cards.six strong{font-size:18px;white-space:nowrap}
+.toolbar{display:flex;gap:10px;align-items:flex-end;flex-wrap:wrap;margin-bottom:12px}
+.toolbar label{display:grid;gap:4px;font-size:13px;font-weight:600}
+.toolbar input,.toolbar select{width:auto}
+.toolbar a.ghost,.toolbar button{padding:9px 14px;border-radius:8px;text-decoration:none;font-size:14px}
+.modal select,.modal textarea{font:inherit;border:1px solid #ccd4df;border-radius:7px;padding:10px;background:white;width:100%}
+.toolbar select{font:inherit;border:1px solid #ccd4df;border-radius:7px;padding:9px;background:white}
+.modalBackdrop{position:fixed;inset:0;background:#0b1a3080;display:flex;align-items:flex-start;justify-content:center;padding:6vh 16px;z-index:50;overflow-y:auto}
+.modal{background:white;border-radius:14px;width:100%;max-width:520px;padding:22px;box-shadow:0 20px 50px #00000033}
+.modal h2{margin:0 0 4px;font-size:19px}
+.modal .form{max-width:none;gap:12px;margin-top:14px}
+.modal .row2{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.preview{background:#f7faff;border:1px solid #e0eafc;border-radius:10px;padding:10px 12px;font-size:14px;line-height:1.6}
+.preview.warn{background:#fffaeb;border-color:#fedf89}
+@media(max-width:900px){.cards.six{grid-template-columns:repeat(2,1fr)}.modal .row2{grid-template-columns:1fr}}
+/* ---- Supplier payment receipt ---- */
+.receipt{position:relative;overflow:hidden}
+.receiptNo{font-size:16px!important;margin:6px 0!important}
+.receiptNo b{font-size:20px;letter-spacing:.5px}
+.receiptTable th{width:42%;color:#475467;font-weight:600;white-space:normal}
+.receiptTable td{white-space:normal}
+.receiptAmount th,.receiptAmount td{font-size:20px;color:#182230;font-weight:700}
+.receiptVoidRow th,.receiptVoidRow td{color:#b42318}
+.receiptVoid{position:absolute;top:40%;left:50%;transform:translate(-50%,-50%) rotate(-24deg);font-size:110px;font-weight:800;color:#b4231826;border:8px solid #b4231826;padding:0 30px;border-radius:16px;pointer-events:none}
+.receiptSign{display:grid;grid-template-columns:1fr 1fr;gap:40px;margin-top:56px}
+.receiptSign div{border-top:1px solid #98a2b3;padding-top:6px;font-size:13px;color:#475467;text-align:center}
+.cards.seven{grid-template-columns:repeat(auto-fit,minmax(132px,1fr));gap:12px}
+.cards.seven .card{padding:14px;min-width:0}
+.cards.seven strong{font-size:15px;white-space:normal;overflow-wrap:anywhere}
+.cards.seven strong span{font-size:inherit}
+.summaryGrid{display:grid;grid-template-columns:1fr 1fr;gap:4px 16px;font-size:14px}
+.summaryGrid span:nth-child(even){text-align:right;font-weight:600}
+/* ---- Support (Garuda Communication & All IT Support Center) ---- */
+.footerSupport{margin-top:4px}
+.appFooter a{color:#667085;text-decoration:underline;text-underline-offset:2px}
+.appFooter a:hover{color:#1769e0}
+.footerContact{white-space:nowrap}
+.supportPanel{max-width:820px}
+.supportCompany{margin:4px 0 16px;font-size:20px}
+.supportGrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:16px}
+.supportCard{border:1px solid #e5e9f0;border-radius:12px;padding:16px;display:flex;flex-direction:column;gap:8px;background:#fbfcfe}
+.supportCard small{color:#667085}
+.supportNumber{font-size:24px;font-weight:700;color:#182230;text-decoration:none;letter-spacing:.5px}
+.supportNumber:hover{color:#1769e0}
+.supportActions{display:flex;gap:8px;flex-wrap:wrap;margin-top:4px}
+.supportBtn{display:inline-flex;align-items:center;gap:6px;padding:9px 14px;border-radius:8px;font-weight:600;font-size:14px;text-decoration:none;border:1px solid #c7d7f5;background:white;color:#1769e0}
+.supportBtn:hover{background:#eef5ff}
+.supportBtn.whatsapp{color:#067647;border-color:#a6f4c5}
+.supportBtn.whatsapp:hover{background:#ecfdf3}
+.supportBtn.viber{color:#6941c6;border-color:#d9d6fe}
+.supportBtn.viber:hover{background:#f4f3ff}
+@media(max-width:550px){.footerContact{display:block;white-space:normal}.footerContact>span[aria-hidden]{display:none}.supportNumber{font-size:22px}}
+.paymentsTable td{white-space:normal;vertical-align:top}
+.paymentsTable td:nth-child(3){white-space:nowrap}
+.paymentActions{display:flex;flex-direction:column;gap:6px;min-width:76px}
+.paymentsTable th{white-space:normal;vertical-align:bottom}
+.paymentsTable td:first-child{white-space:nowrap}.paymentsTable td:first-child .muted{white-space:normal}
+/* Medicine entry form (medicine + stock + purchase in one place) */
+.medForm h3{margin:18px 0 8px;font-size:16px}.medForm h3 .muted{font-weight:400;font-size:13px}
+.medGrid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px}
+.medGrid label{display:flex;flex-direction:column;gap:5px;font-size:13px;font-weight:600;color:#344054;min-width:0}
+.medGrid select{font:inherit;border:1px solid #ccd4df;border-radius:7px;padding:10px;background:white;width:100%}
+.medGrid .linkBtn{align-self:flex-start;padding:4px 8px;font-size:12px}
+.inlineAdd{display:flex;gap:6px}.inlineAdd button{padding:8px 10px}
+.entryType{display:flex;flex-wrap:wrap;gap:8px 24px;margin:4px 0 12px}.entryType label{display:flex;align-items:center;gap:6px;font-size:14px}.entryType input{width:auto}
+.medSummary{background:#f2f6fc;border:1px solid #dfe7f3;border-radius:8px;padding:10px 12px;margin:12px 0 0}
+.medForm .formActions{margin-top:14px}
+@media(max-width:900px){.medGrid{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:550px){.medGrid{grid-template-columns:1fr}}
+.newMedInline{display:grid;gap:6px;margin-top:6px;min-width:220px}.newMedInline button{padding:6px 10px}
+/* M2: permissions grid, audit table, platform pages */
+.permTable td,.permTable th{text-align:center}.permTable td:first-child,.permTable th:first-child{text-align:left}
+.permTable input{width:auto;transform:scale(1.2)}
+.auditTable td{white-space:normal;vertical-align:top;font-size:13px}.auditTable td.muted{max-width:340px;word-break:break-word}
+.notice.warn{background:#fffaeb;color:#b54708;border-color:#fedf89}
+.statusPill{display:inline-block;padding:2px 10px;border-radius:999px;font-weight:600;font-size:12px}
+.statusPill.ACTIVE{background:#ecfdf3;color:#027a48}.statusPill.SUSPENDED{background:#fef3f2;color:#b42318}
+.platformCards{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:12px}
+@media(max-width:900px){.platformCards{grid-template-columns:repeat(2,minmax(0,1fr))}}
+.secret{font-family:monospace;background:#f2f4f7;padding:2px 6px;border-radius:6px}
+
+/* M3 subscription banner and pages */
+.subBanner { margin: 0; padding: 10px 24px; font-size: 14px; border-bottom: 1px solid transparent; }
+.subBanner a { font-weight: 600; margin-left: 6px; color: inherit; }
+.subBanner.info { background: #eef6ff; color: #1d4f91; border-color: #cfe3ff; }
+.subBanner.warn { background: #fff7e6; color: #8a5a00; border-color: #ffe2a8; }
+.subBanner.urgent { background: #fff0e0; color: #9a3d00; border-color: #ffc98f; font-weight: 600; }
+.subBanner.danger { background: #fdecec; color: #9b1c1c; border-color: #f5c2c2; font-weight: 600; }
+.subGrid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; margin: 12px 0; }
+.subGrid > div { background: #f7f9fc; border: 1px solid #e3e8ef; border-radius: 10px; padding: 12px 14px; }
+.subGrid small { display: block; color: #64748b; font-size: 12px; margin-bottom: 4px; }
+.subGrid b { font-size: 15px; }
+.statusPill.TRIAL { background: #e8f1ff; color: #1d4f91; }
+.statusPill.EXPIRED { background: #fdecec; color: #9b1c1c; }
+@media (max-width: 640px) { .subBanner { padding: 10px 16px; } }
+
+/* ---- Import preview: cells may wrap so the table fits the panel ---- */
+.importTable th,.importTable td{white-space:normal;padding:8px;vertical-align:top;font-size:14px}
+.importTable td.msg{min-width:220px;max-width:360px;overflow-wrap:anywhere}
+.importTable td .badge{white-space:nowrap}

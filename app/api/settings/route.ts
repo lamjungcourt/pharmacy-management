@@ -1,18 +1,24 @@
 import { NextResponse } from "next/server";
-import { db } from "@/lib/prisma";
-import { requireAdmin } from "@/lib/auth";
+import { requireTenant } from "@/lib/tenant";
 import { apiError } from "@/lib/api-error";
+import { getPharmacyProfile, PHARMACY_PROFILE_SELECT } from "@/lib/pharmacy-profile";
 
 const MAX_LOGO_BYTES = 5 * 1024 * 1024; // 5MB decoded
 
+// The signed-in user's own pharmacy profile.
 export async function GET() {
-  const settings = await db.shopSettings.findUnique({ where: { id: 1 } });
-  return NextResponse.json(settings ?? {});
+  try {
+    const { db, pharmacyId } = await requireTenant({ access: "read" });
+    const settings = await getPharmacyProfile(db, pharmacyId);
+    return NextResponse.json(settings ?? {});
+  } catch (e) {
+    return apiError(e);
+  }
 }
 
 export async function PUT(req: Request) {
   try {
-    await requireAdmin();
+    const { db, pharmacyId } = await requireTenant({ admin: true });
     const b = await req.json();
 
     if (!b.name || !String(b.name).trim()) {
@@ -48,11 +54,8 @@ export async function PUT(req: Request) {
       vatRate: Number(b.vatRate ?? 0),
     };
 
-    const settings = await db.shopSettings.upsert({
-      where: { id: 1 },
-      create: { id: 1, ...data },
-      update: data,
-    });
+    // Only the caller's own pharmacy; its code and status are not editable here.
+    const settings = await db.pharmacy.update({ where: { id: pharmacyId }, data, select: PHARMACY_PROFILE_SELECT });
     return NextResponse.json(settings);
   } catch (e) {
     return apiError(e);

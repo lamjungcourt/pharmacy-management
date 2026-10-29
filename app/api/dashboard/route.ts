@@ -1,11 +1,14 @@
+import { apiError } from "@/lib/api-error";
 import { NextResponse } from "next/server";
-import { db } from "@/lib/prisma";
-import { getSession } from "@/lib/auth";
-import { isAdminSession } from "@/lib/authz";
+import { requireTenant } from "@/lib/tenant";
+import { canSeeCost } from "@/lib/authz";
+import { fromPaisa, toPaisa } from "@/lib/money";
 
 export async function GET() {
-  const session = await getSession();
-  const admin = isAdminSession(session);
+  try {
+  const session = await requireTenant({ perm: ["dashboard", "view"] });
+  const db = session.db;
+  const admin = canSeeCost(session);
   const now = new Date();
   const startOfDay = new Date(now);
   startOfDay.setHours(0, 0, 0, 0);
@@ -34,7 +37,13 @@ export async function GET() {
   const profitOf = (sales: typeof todaySales) =>
     sales.reduce((s, x) => s + x.items.reduce((p, i) => p + (i.sellingRate - i.purchaseRate) * i.quantity, 0), 0);
 
-  const supplierDueAgg = await db.supplier.aggregate({ _sum: { dueAmount: true } });
+  // Supplier.dueAmount is the cached ledger balance (reconciled; positive = payable,
+  // negative = advance). Every supplier is included, archived ones too, because an
+  // archived supplier can still be owed money. Payable and advance are summed
+  // separately so an advance with one supplier never hides a debt to another.
+  const supplierBalances = admin ? await db.supplier.findMany({ select: { dueAmount: true } }) : [];
+  const supplierPayableP = supplierBalances.reduce((s, x) => s + Math.max(0, toPaisa(x.dueAmount)), 0);
+  const supplierAdvanceP = supplierBalances.reduce((s, x) => s + Math.max(0, -toPaisa(x.dueAmount)), 0);
   const customerDueAgg = await db.customer.aggregate({ _sum: { dueAmount: true } });
 
   return NextResponse.json({
@@ -57,7 +66,13 @@ export async function GET() {
     lowStock: low.length,
     expired: expired.length,
     expiringSoon: soon.length,
-    totalSupplierDue: admin ? supplierDueAgg._sum.dueAmount ?? 0 : null,
+    // totalSupplierDue kept for compatibility: it is the payable total.
+    totalSupplierDue: admin ? fromPaisa(supplierPayableP) : null,
+    totalSupplierPayable: admin ? fromPaisa(supplierPayableP) : null,
+    totalSupplierAdvance: admin ? fromPaisa(supplierAdvanceP) : null,
     totalCustomerDue: customerDueAgg._sum.dueAmount ?? 0,
   });
+  } catch (e) {
+    return apiError(e);
+  }
 }

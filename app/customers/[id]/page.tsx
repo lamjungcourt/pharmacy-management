@@ -1,11 +1,17 @@
 "use client";
 import { useEffect, useState, use } from "react";
 import Link from "next/link";
+import PartyEditModal from "@/components/PartyEditModal";
+import { useCanEdit } from "@/components/useCanEdit";
 
 export default function CustomerDetail({ params }: { params: Promise<{ id: string }> }) {
   const { id } = use(params);
   const [data, setData] = useState<any>(null);
   const [error, setError] = useState("");
+  const [editing, setEditing] = useState(false);
+  const [msg, setMsg] = useState("");
+  const [reload, setReload] = useState(0);
+  const canEdit = useCanEdit("customers");
 
   useEffect(() => {
     fetch(`/api/customers/${id}`)
@@ -16,7 +22,7 @@ export default function CustomerDetail({ params }: { params: Promise<{ id: strin
       })
       .then(setData)
       .catch((e) => setError(e.message));
-  }, [id]);
+  }, [id, reload]);
 
   if (error) return <section><p className="notice error">{error}</p></section>;
   if (!data) return <section><p>Loading…</p></section>;
@@ -27,6 +33,12 @@ export default function CustomerDetail({ params }: { params: Promise<{ id: strin
     <section>
       <p><Link href="/customers">← Customers</Link></p>
       <h1>{customer.name} {!customer.isActive && <span className="notice error" style={{ padding: "2px 8px", fontSize: 12 }}>Archived</span>}</h1>
+      <div className="toolbar">
+        {canEdit && <button className="ghost" onClick={() => setEditing(true)} data-testid="edit-customer">✏️ Edit details</button>}
+        <Link className="ghost" href={`/customers/ledger?customer=${customer.id}`}>📒 View ledger</Link>
+        <a className="ghost" href={`/customers/ledger/print?customer=${customer.id}&autoprint=1`} target="_blank" rel="noreferrer">🖨️ Print ledger</a>
+      </div>
+      {msg && <p className="notice" data-testid="customer-msg">{msg}</p>}
 
       <div className="panel">
         <div className="grid" style={{ gridTemplateColumns: "1fr 1fr 1fr" }}>
@@ -94,6 +106,14 @@ export default function CustomerDetail({ params }: { params: Promise<{ id: strin
           </tbody>
         </table>
       </div>
+      {editing && (
+        <PartyEditModal
+          kind="customer"
+          record={customer}
+          onClose={() => setEditing(false)}
+          onSaved={(u) => { setEditing(false); setMsg(`✅ Customer '${u.name}' updated.`); setReload((n) => n + 1); }}
+        />
+      )}
     </section>
   );
 }

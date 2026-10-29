@@ -1,17 +1,30 @@
 import { NextResponse } from "next/server";
-import { db } from "@/lib/prisma";
-import { requireAdmin } from "@/lib/auth";
-import { apiError } from "@/lib/api-error";
+import { requireTenant } from "@/lib/tenant";
+import { apiError, httpError, readJson, requireJson } from "@/lib/api-error";
+import { parseOrThrow, amountOrZero } from "@/lib/validation/common";
+import { supplierFields } from "@/lib/validation/supplier";
+import { paymentInclude } from "@/lib/supplier-payments";
+import { getSupplierSummary, lockSupplier, rebalanceSupplier, supplierHasTransactions } from "@/lib/supplier-ledger";
+import { moneyEquals } from "@/lib/money";
+import { audit } from "@/lib/audit";
+import { assertSupplierNameFree, changesOf } from "@/lib/party-edit";
+import type { Prisma } from "@prisma/client";
+
+function supplierIdFrom(id: string) {
+  const n = Number(id);
+  if (!Number.isInteger(n) || n <= 0) throw httpError(400, "Invalid supplier");
+  return n;
+}
 
 // Full Supplier profile: info + every purchase from this supplier (each with its
-// medicines/batches), plus payments — the "Supplier -> Purchases -> Medicine" side
-// of the two-way navigation the spec asks for. This route is only reachable by an
-// Admin session (see middleware.ts), which is also what keeps its purchaseRate/
-// totalAmount figures away from a Cashier.
+// medicines/batches), payments, returns and open purchases. Admin only (also enforced
+// by middleware.ts) — this is what keeps purchaseRate/totalAmount away from a Cashier.
+// The summary always covers the supplier's whole history; the filters below only
+// narrow the purchase list.
 export async function GET(req: Request, { params }: { params: Promise<{ id: string }> }) {
   try {
-    const { id } = await params;
-    const supplierId = Number(id);
+    const { db } = await requireTenant({ perm: ["suppliers", "view"] });
+    const supplierId = supplierIdFrom((await params).id);
     const { searchParams } = new URL(req.url);
     const medicineId = searchParams.get("medicineId");
     const from = searchParams.get("from");
@@ -19,11 +32,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
     const invoiceNo = searchParams.get("invoiceNo");
 
     const supplier = await db.supplier.findUnique({ where: { id: supplierId } });
-    if (!supplier) {
-      const e = new Error("Supplier not found") as Error & { status?: number };
-      e.status = 404;
-      throw e;
-    }
+    if (!supplier) throw httpError(404, "Supplier not found");
 
     const purchases = await db.purchase.findMany({
       where: {
@@ -36,21 +45,38 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
       orderBy: { id: "desc" },
     });
 
-    const payments = await db.supplierPayment.findMany({
-      where: { supplierId },
-      orderBy: { id: "desc" },
-      take: 100,
-    });
-
-    const activePurchases = purchases.filter((p) => p.status !== "CANCELLED");
-    const totalPurchased = activePurchases.reduce((s, p) => s + p.totalAmount, 0);
-    const totalPaid = activePurchases.reduce((s, p) => s + p.paidAmount, 0);
+    const [payments, returns, openPurchases, summary, hasTransactions] = await Promise.all([
+      db.supplierPayment.findMany({
+        where: { supplierId },
+        include: paymentInclude,
+        orderBy: [{ paidDate: "desc" }, { id: "desc" }],
+        take: 200,
+      }),
+      db.purchaseReturn.findMany({
+        where: { supplierId },
+        include: { purchase: { select: { id: true, invoiceNo: true } }, createdBy: { select: { name: true } } },
+        orderBy: { id: "desc" },
+        take: 200,
+      }),
+      db.purchase.findMany({
+        where: { supplierId, status: { not: "CANCELLED" } },
+        select: { id: true, invoiceNo: true, purchaseDate: true, totalAmount: true, paidAmount: true, returnedAmount: true, creditDueDate: true },
+        orderBy: [{ purchaseDate: "asc" }, { id: "asc" }],
+      }),
+      getSupplierSummary(db, supplierId),
+      supplierHasTransactions(db, supplierId),
+    ]);
 
     return NextResponse.json({
       supplier,
       purchases,
       payments,
-      summary: { totalPurchased, totalPaid, totalDue: totalPurchased - totalPaid, currentBalance: supplier.dueAmount },
+      returns,
+      openPurchases: openPurchases
+        .map((p) => ({ ...p, outstanding: Math.round((p.totalAmount - p.paidAmount - p.returnedAmount) * 100) / 100 }))
+        .filter((p) => p.outstanding > 0),
+      summary,
+      openingBalanceEditable: !hasTransactions,
     });
   } catch (e) {
     return apiError(e);
@@ -59,24 +85,54 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
 
 export async function PUT(req: Request, { params }: { params: Promise<{ id: string }> }) {
   try {
-    const { id } = await params;
-    const b = await req.json();
-    const supplier = await db.supplier.update({
-      where: { id: Number(id) },
-      data: {
-        name: b.name,
-        company: b.company || undefined,
-        contactPerson: b.contactPerson || undefined,
-        phone: b.phone || undefined,
-        address: b.address || undefined,
-        panVat: b.panVat || undefined,
-        pan: b.pan || undefined,
-        vatNo: b.vatNo || undefined,
-        regNo: b.regNo || undefined,
-        paymentTerms: b.paymentTerms || undefined,
-        email: b.email || undefined,
-        notes: b.notes || undefined,
-      },
+    const session = await requireTenant({ perm: ["suppliers", "edit"] });
+    const { db, pharmacyId } = session;
+    requireJson(req);
+    const supplierId = supplierIdFrom((await params).id);
+    const raw = await readJson<Record<string, unknown>>(req);
+    const b = parseOrThrow(supplierFields, raw);
+    const supplier = await db.$transaction(async (tx) => {
+      await lockSupplier(tx, supplierId);
+      const current = await tx.supplier.findUniqueOrThrow({ where: { id: supplierId } });
+      let openingBalance: number | undefined;
+      if (raw.openingBalance !== undefined) {
+        const next = parseOrThrow(amountOrZero("openingBalance"), raw.openingBalance);
+        if (!moneyEquals(next, current.openingBalance)) {
+          if (await supplierHasTransactions(tx, supplierId)) {
+            throw httpError(409, "Opening balance can't be changed once the supplier has purchases, payments or returns");
+          }
+          openingBalance = next;
+        }
+      }
+      // Same rule as Import: no two suppliers with the same name in one pharmacy.
+      const name = b.name.replace(/\s+/g, " ");
+      if (name !== current.name) await assertSupplierNameFree(tx, name, supplierId);
+      // A field that is sent empty is cleared; a field that is not sent stays unchanged.
+      const opt = (k: keyof typeof b) => (Object.prototype.hasOwnProperty.call(raw, k) ? (b[k] as string | null) : undefined);
+      const data = {
+        name,
+        company: opt("company"),
+        contactPerson: opt("contactPerson"),
+        phone: opt("phone"),
+        address: opt("address"),
+        panVat: opt("panVat"),
+        pan: opt("pan"),
+        vatNo: opt("vatNo"),
+        regNo: opt("regNo"),
+        paymentTerms: opt("paymentTerms"),
+        email: opt("email"),
+        notes: opt("notes"),
+      };
+      const changes = changesOf(current, { ...data, openingBalance });
+      await tx.supplier.update({ where: { id: supplierId }, data: { ...data, openingBalance } });
+      if (openingBalance !== undefined) await rebalanceSupplier(tx, supplierId);
+      if (Object.keys(changes).length) {
+        await audit(tx, {
+          pharmacyId, actor: { id: session.id, username: session.username, role: session.role }, category: "BUSINESS",
+          action: "SUPPLIER_UPDATED", entity: "Supplier", entityId: supplierId, metadata: { changes } as Prisma.InputJsonValue, request: req,
+        });
+      }
+      return tx.supplier.findUniqueOrThrow({ where: { id: supplierId } });
     });
     return NextResponse.json(supplier);
   } catch (e) {
@@ -86,12 +142,11 @@ export async function PUT(req: Request, { params }: { params: Promise<{ id: stri
 
 export async function DELETE(_req: Request, { params }: { params: Promise<{ id: string }> }) {
   try {
-    await requireAdmin();
-    const { id } = await params;
-    const supplierId = Number(id);
-    const used = await db.purchase.count({ where: { supplierId } });
-    if (used > 0) {
-      // Preserve purchase history integrity — archive instead of deleting.
+    const { db } = await requireTenant({ perm: ["suppliers", "delete"] });
+    const supplierId = supplierIdFrom((await params).id);
+    if (await supplierHasTransactions(db, supplierId)) {
+      // Preserve financial history integrity — archive instead of deleting. An archived
+      // supplier can still be paid (to settle what is owed) but gets no new purchases.
       const archived = await db.supplier.update({ where: { id: supplierId }, data: { isActive: false } });
       return NextResponse.json({ ok: true, archived: true, supplier: archived });
     }

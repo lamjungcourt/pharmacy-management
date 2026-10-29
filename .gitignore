@@ -27,3 +27,6 @@ Thumbs.db
 # editor
 .vscode/
 .idea/
+
+# Production environment secrets
+.env.production
