@@ -14,7 +14,7 @@
 //    bill total is NOT increased.
 //  * Rate comes from the pharmacy's settings at the time of the sale and is stored on the
 //    sale (Sale.vatRate / vatMode), so later setting changes never alter an old bill.
-import { fromPaisa } from "./money";
+import { fromPaisa } from "./paisa";
 
 export type VatMode = "EXCLUSIVE" | "INCLUSIVE";
 

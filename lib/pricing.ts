@@ -10,7 +10,7 @@
 //  * Margin %  = (selling − cost) / selling x 100   (share of the selling price)
 //    Markup %  = (selling − cost) / cost    x 100   (on top of the cost)
 import { allocate } from "./vat";
-import { fromPaisa, toPaisa } from "./money";
+import { fromPaisa, toPaisa } from "./paisa";
 
 export function marginPercent(selling: number, cost: number): number | null {
   const s = toPaisa(selling);
