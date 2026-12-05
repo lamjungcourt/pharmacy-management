@@ -3,6 +3,13 @@
 
 export const SUPPORT_COMPANY = "Garuda Communication & All IT Support Center";
 
+/**
+ * Company name in the footer copyright line (RC3). Kept separate from SUPPORT_COMPANY so
+ * the support details on the Support page stay exactly as they are. Can be overridden at
+ * build time with NEXT_PUBLIC_FOOTER_COMPANY (see .env.example).
+ */
+export const FOOTER_COMPANY = process.env.NEXT_PUBLIC_FOOTER_COMPANY?.trim() || "B. Link Technology Pvt. Ltd.";
+
 export type SupportChannel = "WhatsApp" | "Viber";
 export type SupportContact = { number: string; channels: SupportChannel[] };
 

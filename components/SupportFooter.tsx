@@ -1,11 +1,11 @@
-import { SUPPORT_COMPANY, SUPPORT_CONTACTS, channelHref, telHref } from "@/lib/support";
+import { FOOTER_COMPANY, SUPPORT_CONTACTS, channelHref, telHref } from "@/lib/support";
 
 // App footer: copyright line plus clickable support contacts (call, WhatsApp, Viber).
 // Used by both the logged-in shell and the login page.
 export default function SupportFooter() {
   return (
     <footer className="appFooter">
-      <div>© {new Date().getFullYear()} {SUPPORT_COMPANY}. All rights reserved.</div>
+      <div data-testid="footer-company">© {new Date().getFullYear()} {FOOTER_COMPANY}{FOOTER_COMPANY.endsWith(".") ? "" : "."} All rights reserved.</div>
       <div className="footerSupport">
         Support:{" "}
         {SUPPORT_CONTACTS.map((c, i) => (

@@ -1,10 +1,12 @@
 // Official support contact details (Garuda Communication & All IT Support Center).
 import { describe, expect, it } from "vitest";
-import { SUPPORT_COMPANY, SUPPORT_CONTACTS, contactLabel, telHref, viberHref, whatsappHref } from "@/lib/support";
+import { FOOTER_COMPANY, SUPPORT_COMPANY, SUPPORT_CONTACTS, contactLabel, telHref, viberHref, whatsappHref } from "@/lib/support";
 
 describe("support contact details", () => {
   it("uses the exact company name", () => {
     expect(SUPPORT_COMPANY).toBe("Garuda Communication & All IT Support Center");
+    // RC3: the footer shows the new company name; support details above are unchanged.
+    expect(FOOTER_COMPANY).toBe("B. Link Technology Pvt. Ltd.");
   });
 
   it("lists both numbers with the right channels", () => {
