@@ -19,7 +19,8 @@ export function canSeeCost(user: { permissions: Permissions } | null): boolean {
  */
 export function redactBatchForRole<T extends Record<string, any>>(batch: T, admin: boolean): T {
   if (admin) return batch;
-  const { purchaseRate, ...rest } = batch;
+  // RC3: landedCost is a cost figure too.
+  const { purchaseRate, landedCost, ...rest } = batch;
   return rest as T;
 }
 
@@ -56,6 +57,6 @@ export function redactSaleForRole<T extends { items?: any[] }>(sale: T, admin: b
  * response is ever exposed outside the admin-only purchase module). */
 export function redactPurchaseItemForRole<T extends Record<string, any>>(item: T, admin: boolean): T {
   if (admin) return item;
-  const { purchaseRate, discount, vat, amount, ...rest } = item;
+  const { purchaseRate, discount, vat, amount, landedUnitCost, vatRate, ...rest } = item;
   return rest as T;
 }

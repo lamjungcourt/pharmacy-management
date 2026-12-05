@@ -2,6 +2,8 @@ import { NextResponse } from "next/server";
 import { requireTenant } from "@/lib/tenant";
 import { apiError } from "@/lib/api-error";
 import { getPharmacyProfile, PHARMACY_PROFILE_SELECT } from "@/lib/pharmacy-profile";
+import { isValidVatRate } from "@/lib/vat";
+import { audit } from "@/lib/audit";
 
 const MAX_LOGO_BYTES = 5 * 1024 * 1024; // 5MB decoded
 
@@ -18,8 +20,21 @@ export async function GET() {
 
 export async function PUT(req: Request) {
   try {
-    const { db, pharmacyId } = await requireTenant({ admin: true });
+    const session = await requireTenant({ admin: true });
+    const { db, pharmacyId } = session;
     const b = await req.json();
+    // RC3: tax settings are validated (a typo must never become a VAT rate) and audited.
+    const vatRate = b.vatRate === undefined || b.vatRate === null || b.vatRate === "" ? 0 : Number(b.vatRate);
+    if (!isValidVatRate(vatRate)) {
+      const e = new Error("VAT rate must be a number from 0 to 100 with at most 2 decimals") as Error & { status?: number };
+      e.status = 400;
+      throw e;
+    }
+    if (b.vatPricingMode !== undefined && b.vatPricingMode !== "EXCLUSIVE" && b.vatPricingMode !== "INCLUSIVE") {
+      const e = new Error("VAT pricing must be EXCLUSIVE (VAT added on top) or INCLUSIVE (prices include VAT)") as Error & { status?: number };
+      e.status = 400;
+      throw e;
+    }
 
     if (!b.name || !String(b.name).trim()) {
       const e = new Error("Pharmacy name is required") as Error & { status?: number };
@@ -51,11 +66,27 @@ export async function PUT(req: Request) {
       phone: b.phone ?? null,
       logoUrl: b.logoUrl ?? null,
       allowExpiredSales: Boolean(b.allowExpiredSales),
-      vatRate: Number(b.vatRate ?? 0),
+      vatRate,
+      ...(b.vatPricingMode !== undefined ? { vatPricingMode: b.vatPricingMode as "EXCLUSIVE" | "INCLUSIVE" } : {}),
+      ...(b.enforceMrpCeiling !== undefined ? { enforceMrpCeiling: Boolean(b.enforceMrpCeiling) } : {}),
     };
 
     // Only the caller's own pharmacy; its code and status are not editable here.
-    const settings = await db.pharmacy.update({ where: { id: pharmacyId }, data, select: PHARMACY_PROFILE_SELECT });
+    const settings = await db.$transaction(async (tx) => {
+      const before = await getPharmacyProfile(tx, pharmacyId);
+      const after = await tx.pharmacy.update({ where: { id: pharmacyId }, data, select: PHARMACY_PROFILE_SELECT });
+      const keys = ["vatRate", "vatPricingMode", "enforceMrpCeiling", "allowExpiredSales"] as const;
+      const changed = keys.filter((k) => before && before[k] !== after[k]);
+      if (changed.length) {
+        await audit(tx, {
+          pharmacyId, actor: { id: session.id, username: session.username, role: session.role }, category: "BUSINESS", action: "TAX_PRICING_SETTINGS_CHANGED",
+          entity: "Pharmacy", entityId: pharmacyId,
+          metadata: Object.fromEntries(changed.map((k) => [k, { before: before![k], after: after[k] }])),
+          request: req,
+        });
+      }
+      return after;
+    });
     return NextResponse.json(settings);
   } catch (e) {
     return apiError(e);

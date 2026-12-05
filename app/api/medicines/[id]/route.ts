@@ -1,6 +1,7 @@
+import { audit } from "@/lib/audit";
 import { NextResponse } from "next/server";
 import { requireTenant } from "@/lib/tenant";
-import { apiError } from "@/lib/api-error";
+import { apiError, httpError } from "@/lib/api-error";
 import { canSeeCost, redactBatchesForRole } from "@/lib/authz";
 
 // Full Medicine detail: batches, purchase history (-> supplier), stock transaction
@@ -97,12 +98,30 @@ export async function GET(_req: Request, { params }: { params: Promise<{ id: str
 // those keep their own snapshot rate fields. Only current-record fields change here.
 export async function PUT(req: Request, { params }: { params: Promise<{ id: string }> }) {
   try {
-    const { db } = await requireTenant({ perm: ["medicines", "edit"] });
+    const session = await requireTenant({ perm: ["medicines", "edit"] });
+    const { db } = session;
     const { id } = await params;
     const b = await req.json();
+    // RC3: the VAT status of an item is a tax decision — Pharmacy Admin only, audited.
+    // It applies to future sales; every bill keeps the VAT status it was sold with.
+    let vatExempt: boolean | undefined;
+    if (b.vatExempt !== undefined) {
+      if (typeof b.vatExempt !== "boolean") throw httpError(400, "vatExempt must be true or false");
+      const current = await db.medicine.findUnique({ where: { id: Number(id) }, select: { vatExempt: true, name: true } });
+      if (!current) throw httpError(404, "Medicine not found");
+      if (current.vatExempt !== b.vatExempt) {
+        if (session.role !== "PHARMACY_ADMIN") throw httpError(403, "Only a Pharmacy Admin can change whether a medicine is VAT-exempt");
+        vatExempt = b.vatExempt;
+        await audit(db, {
+          pharmacyId: session.pharmacyId, actor: { id: session.id, username: session.username, role: session.role }, category: "BUSINESS",
+          action: "MEDICINE_VAT_STATUS_CHANGED", entity: "Medicine", entityId: Number(id), metadata: { medicine: current.name, vatExempt: { before: current.vatExempt, after: b.vatExempt } }, request: req,
+        });
+      }
+    }
     const medicine = await db.medicine.update({
       where: { id: Number(id) },
       data: {
+        ...(vatExempt !== undefined ? { vatExempt } : {}),
         name: b.name,
         genericName: b.genericName || undefined,
         manufacturer: b.manufacturer || undefined,

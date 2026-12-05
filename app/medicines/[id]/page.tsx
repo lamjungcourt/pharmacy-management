@@ -1,6 +1,7 @@
 "use client";
 import { useEffect, useState, use } from "react";
 import Link from "next/link";
+import { averageCost, marginPercent } from "@/lib/pricing";
 
 export default function MedicineDetail({ params }: { params: Promise<{ id: string }> }) {
   const { id } = use(params);
@@ -8,6 +9,8 @@ export default function MedicineDetail({ params }: { params: Promise<{ id: strin
   const [tab, setTab] = useState<"batches" | "purchases" | "sales" | "stock">("batches");
   const [error, setError] = useState("");
   const [isAdmin, setIsAdmin] = useState(false);
+  const [isPharmacyAdmin, setIsPharmacyAdmin] = useState(false);
+  const [msg, setMsg] = useState("");
 
   const load = () =>
     fetch(`/api/medicines/${id}`)
@@ -21,7 +24,10 @@ export default function MedicineDetail({ params }: { params: Promise<{ id: strin
 
   useEffect(() => { load(); }, [id]);
   useEffect(() => {
-    fetch("/api/auth/me").then((r) => (r.ok ? r.json() : null)).then((me) => setIsAdmin(!!me?.permissions?.profit?.includes("view")));
+    fetch("/api/auth/me").then((r) => (r.ok ? r.json() : null)).then((me) => {
+      setIsAdmin(!!me?.permissions?.profit?.includes("view"));
+      setIsPharmacyAdmin(me?.role === "PHARMACY_ADMIN");
+    });
   }, []);
 
   if (error) return <section><p className="notice error">{error}</p></section>;
@@ -29,6 +35,29 @@ export default function MedicineDetail({ params }: { params: Promise<{ id: strin
 
   const { medicine, purchaseHistory, salesHistory, stockTransactions } = data;
   const totalStock = medicine.batches.reduce((s: number, b: any) => s + b.quantity, 0);
+  const avgCost = isAdmin ? averageCost(medicine.batches) : null;
+
+  // RC3: correct a batch's selling price / MRP (admin, reason, audited; future sales only).
+  async function changePrice(b: any) {
+    const sell = window.prompt(`New selling price for batch ${b.batchNumber} (now ${b.sellingRate}):`, String(b.sellingRate));
+    if (sell === null) return;
+    const mrp = window.prompt(`MRP for batch ${b.batchNumber} (leave empty for none; now ${b.mrp ?? "none"}):`, b.mrp != null ? String(b.mrp) : "");
+    if (mrp === null) return;
+    const reason = window.prompt("Reason for the price change (required):", "");
+    if (!reason) return;
+    const r = await fetch(`/api/medicines/${medicine.id}/batches/${b.id}`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ sellingRate: sell, mrp: mrp === "" ? null : mrp, reason }) });
+    const j = await r.json().catch(() => ({}));
+    setMsg(r.ok ? `✅ Price of batch ${b.batchNumber} updated — earlier bills keep their own prices` : j.error ?? "Could not change the price");
+    if (r.ok) load();
+  }
+  async function toggleVatExempt() {
+    const next = !medicine.vatExempt;
+    if (!window.confirm(next ? "Mark this medicine as VAT-exempt? New bills will charge no VAT on it." : "Charge VAT on this medicine again? Applies to new bills only.")) return;
+    const r = await fetch(`/api/medicines/${medicine.id}`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: medicine.name, vatExempt: next }) });
+    const j = await r.json().catch(() => ({}));
+    setMsg(r.ok ? (next ? "✅ Now VAT-exempt (new bills only)" : "✅ VAT applies again (new bills only)") : j.error ?? "Could not change the VAT status");
+    if (r.ok) load();
+  }
 
   return (
     <section>
@@ -49,7 +78,10 @@ export default function MedicineDetail({ params }: { params: Promise<{ id: strin
           <p><b>Unit:</b> {medicine.unit}</p>
           <p><b>Min stock / Reorder level:</b> {medicine.minStock} / {medicine.reorderLevel}</p>
           <p><b>Current total stock:</b> {totalStock}</p>
+          <p data-testid="vat-status"><b>VAT:</b> {medicine.vatExempt ? "Exempt" : "Taxable"}{isPharmacyAdmin && <> <button type="button" className="ghost" style={{ padding: "2px 8px", fontSize: 12 }} onClick={toggleVatExempt}>Change</button></>}</p>
+          {isAdmin && <p><b>Average cost (stock on hand):</b> {avgCost != null ? `Rs. ${avgCost.toFixed(2)}` : "—"}</p>}
         </div>
+        {msg && <p className="notice">{msg}</p>}
       </div>
 
       <div className="filterRow">
@@ -70,7 +102,7 @@ export default function MedicineDetail({ params }: { params: Promise<{ id: strin
           )}
           <table>
             <thead>
-              <tr><th>Batch</th><th>Expiry</th><th>Qty</th>{isAdmin && <th>Buy</th>}<th>Sell</th><th>MRP</th><th>Supplier</th></tr>
+              <tr><th>Batch</th><th>Expiry</th><th>Qty</th>{isAdmin && <th>Buy</th>}{isAdmin && <th title="Landed cost per unit (after discounts and extra charges, VAT excluded)">Cost</th>}<th>Sell</th>{isAdmin && <th>Margin</th>}<th>MRP</th><th>Supplier</th>{isPharmacyAdmin && <th></th>}</tr>
             </thead>
             <tbody>
               {medicine.batches.map((b: any) => (
@@ -79,12 +111,15 @@ export default function MedicineDetail({ params }: { params: Promise<{ id: strin
                   <td>{new Date(b.expiryDate).toLocaleDateString()}</td>
                   <td>{b.quantity}</td>
                   {isAdmin && <td>{b.purchaseRate}</td>}
+                  {isAdmin && <td>{(b.landedCost ?? b.purchaseRate)?.toFixed?.(2)}</td>}
                   <td>{b.sellingRate}{b.mrp != null && b.sellingRate > b.mrp && <span className="badge warn" style={{ marginLeft: 6 }}>above MRP</span>}</td>
+                  {isAdmin && <td>{marginPercent(b.sellingRate, b.landedCost ?? b.purchaseRate) ?? "—"}%</td>}
                   <td>{b.mrp ?? "—"}</td>
                   <td>{b.supplier ? (isAdmin ? <Link href={`/suppliers/${b.supplier.id}`}>{b.supplier.name}</Link> : b.supplier.name) : "—"}</td>
+                  {isPharmacyAdmin && <td><button type="button" className="ghost" style={{ padding: "2px 8px", fontSize: 12 }} onClick={() => changePrice(b)}>Edit price</button></td>}
                 </tr>
               ))}
-              {!medicine.batches.length && <tr><td colSpan={isAdmin ? 7 : 6}>No batches yet.</td></tr>}
+              {!medicine.batches.length && <tr><td colSpan={10}>No batches yet.</td></tr>}
             </tbody>
           </table>
         </div>

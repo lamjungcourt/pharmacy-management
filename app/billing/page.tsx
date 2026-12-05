@@ -1,10 +1,11 @@
 "use client";
 import { useEffect, useState } from "react";
 import { useI18n } from "@/lib/i18n";
+import { computeSaleVat, type VatMode } from "@/lib/vat";
 
-type Batch = { id: number; batchNumber: string; quantity: number; sellingRate: number; purchaseRate?: number; expiryDate: string };
-type Medicine = { id: number; name: string; sku: string; batches: Batch[] };
-type CartLine = { medicineId: number; batchId: number; name: string; batch: string; qty: number; rate: number };
+type Batch = { id: number; batchNumber: string; quantity: number; sellingRate: number; purchaseRate?: number; mrp?: number | null; expiryDate: string };
+type Medicine = { id: number; name: string; sku: string; vatExempt?: boolean; batches: Batch[] };
+type CartLine = { medicineId: number; batchId: number; name: string; batch: string; qty: number; rate: number; vatExempt: boolean; mrp?: number | null };
 type Customer = { id: number; name: string; phone?: string };
 const newKey = () =>
   typeof crypto !== "undefined" && "randomUUID" in crypto ? crypto.randomUUID() : `k-${Date.now()}-${Math.random().toString(36).slice(2)}`;
@@ -21,6 +22,8 @@ export default function Billing() {
   const [customerId, setCustomerId] = useState("");
   const [lastSaleId, setLastSaleId] = useState<number | null>(null);
   const [vatRate, setVatRate] = useState(0);
+  const [vatMode, setVatMode] = useState<VatMode>("EXCLUSIVE");
+  const [mrpCeiling, setMrpCeiling] = useState(true);
   const [applyVat, setApplyVat] = useState(true);
   const [saving, setSaving] = useState(false);
   // One key per bill: a double click or a retried request saves the bill once.
@@ -32,19 +35,32 @@ export default function Billing() {
 
   useEffect(() => {
     fetch("/api/customers").then((r) => r.json()).then(setCustomers).catch(() => {});
-    fetch("/api/settings").then((r) => r.json()).then((s) => setVatRate(Number(s?.vatRate ?? 0))).catch(() => {});
+    fetch("/api/settings").then((r) => r.json()).then((s) => {
+      setVatRate(Number(s?.vatRate ?? 0));
+      setVatMode(s?.vatPricingMode === "INCLUSIVE" ? "INCLUSIVE" : "EXCLUSIVE");
+      setMrpCeiling(s?.enforceMrpCeiling !== false);
+    }).catch(() => {});
   }, []);
 
   function add(m: Medicine) {
     const b = m.batches.find((x) => x.quantity > 0);
     if (!b) return;
-    setCart([...cart, { medicineId: m.id, batchId: b.id, name: m.name, batch: b.batchNumber, qty: 1, rate: b.sellingRate }]);
+    setCart([...cart, { medicineId: m.id, batchId: b.id, name: m.name, batch: b.batchNumber, qty: 1, rate: b.sellingRate, vatExempt: !!m.vatExempt, mrp: b.mrp }]);
   }
 
-  const subtotal = cart.reduce((s, x) => s + x.qty * x.rate, 0);
-  const taxable = Math.max(0, subtotal - Number(discount || 0));
-  const tax = applyVat ? Math.round(taxable * vatRate) / 100 : 0; // VAT to the paisa (same as the server)
-  const total = taxable + tax;
+  // Exactly the server's calculation (lib/vat.ts): discount before VAT, exempt items without
+  // VAT, one rounding per bill, VAT-inclusive or exclusive prices.
+  const P = (n: number) => Math.round(Number((n * 100).toPrecision(15)));
+  const subtotalP = cart.reduce((s, x) => s + (Number.isInteger(x.qty) && x.qty > 0 ? x.qty : 0) * P(x.rate), 0);
+  const discountP = Math.min(Math.max(0, P(Number(discount || 0))), subtotalP);
+  const bill = computeSaleVat(
+    cart.map((x) => ({ quantity: Number.isInteger(x.qty) && x.qty > 0 ? x.qty : 0, ratePaisa: P(x.rate), vatExempt: x.vatExempt })),
+    { discountP, vatRate: Math.min(100, Math.max(0, Math.round(vatRate * 100) / 100)), mode: vatMode, applyVat: applyVat && vatRate > 0 }
+  );
+  const subtotal = subtotalP / 100;
+  const tax = bill.vatP / 100;
+  const total = bill.totalP / 100;
+  const aboveMrp = cart.filter((x) => x.mrp != null && P(x.rate) > P(x.mrp));
   const paidNum = paid === "" ? total : Number(paid);
   const creditDue = Math.max(0, total - paidNum);
 
@@ -112,7 +128,7 @@ export default function Billing() {
             <tbody>
               {cart.map((x, i) => (
                 <tr key={i}>
-                  <td>{x.name}</td>
+                  <td>{x.name}{x.vatExempt && vatRate > 0 && <small className="muted"> · {t("vatExempt", "VAT exempt")}</small>}{x.mrp != null && P(x.rate) > P(x.mrp) && <small style={{ color: "#b54708" }}> · above MRP {x.mrp.toFixed(2)}</small>}</td>
                   <td>{x.batch}</td>
                   <td>
                     <input
@@ -151,7 +167,12 @@ export default function Billing() {
                 {t("applyVat", "Apply VAT")} ({digits(vatRate)}%)
               </label>
             )}
-            {vatRate > 0 && applyVat && <p>{t("vat")} ({digits(vatRate)}%): Rs. {digits(tax.toFixed(2))}</p>}
+            {vatRate > 0 && applyVat && (
+              <>
+                <p className="muted" style={{ margin: 0 }}>{t("taxable", "Taxable")}: Rs. {digits((bill.taxableP / 100).toFixed(2))}{bill.exemptP > 0 ? ` · ${t("exempt", "Exempt")}: Rs. ${digits((bill.exemptP / 100).toFixed(2))}` : ""}</p>
+                <p>{t("vat")} ({digits(vatRate)}%{vatMode === "INCLUSIVE" ? `, ${t("includedInPrice", "included in price")}` : ""}): Rs. {digits(tax.toFixed(2))}</p>
+              </>
+            )}
             {vatRate > 0 && !applyVat && <p className="muted">{t("noVat", "No VAT on this bill")}</p>}
             <h2>{t("total")}: Rs. {digits(total.toFixed(2))}</h2>
             <input placeholder={t("amountPaidOptional")} type="number" value={paid} onChange={(e) => setPaid(e.target.value)} />
@@ -162,7 +183,8 @@ export default function Billing() {
                   : `⚠️ ${t("customer")}? Rs. ${digits(creditDue.toFixed(2))} ${t("due")} (${t("credit")}).`}
               </p>
             )}
-            <button onClick={sale} disabled={saving || !cart.length || (creditDue > 0 && !customerId)}>{saving ? "…" : t("completeSale")}</button>
+            {mrpCeiling && aboveMrp.length > 0 && <p className="notice error">⚠️ {aboveMrp.map((x) => x.name).join(", ")}: price above MRP — an admin must correct the selling price before this can be sold.</p>}
+            <button onClick={sale} disabled={saving || !cart.length || (creditDue > 0 && !customerId) || (mrpCeiling && aboveMrp.length > 0)}>{saving ? "…" : t("completeSale")}</button>
             {msg && <p className="notice">{msg}</p>}
             {lastSaleId && (
               <a className="printLink" href={`/billing/print/${lastSaleId}`} target="_blank" rel="noreferrer">

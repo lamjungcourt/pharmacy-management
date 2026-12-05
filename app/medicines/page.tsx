@@ -21,6 +21,7 @@ export default function Medicines() {
   const [isAdmin, setIsAdmin] = useState(false);
   const [saving, setSaving] = useState(false);
   const [f, setF] = useState<Record<string, string>>({ ...EMPTY_MASTER });
+  const [vatExempt, setVatExempt] = useState(false);
   const [st, setSt] = useState<Record<string, string>>({ ...EMPTY_STOCK });
   // How the stock entered here is recorded: a purchase from a vendor (default), or
   // opening stock the shop already had before using this app (no amount owed).
@@ -87,7 +88,7 @@ export default function Medicines() {
       return;
     }
     setSaving(true);
-    const body: Record<string, unknown> = { ...f };
+    const body: Record<string, unknown> = { ...f, vatExempt };
     if (hasStock) {
       Object.assign(body, st, { entryType, idempotencyKey });
       if (entryType === "PURCHASE") Object.assign(body, p, { paymentReference: p.paymentMethod !== "CASH" ? p.paymentReference : "" });
@@ -113,6 +114,7 @@ export default function Medicines() {
     }
     setOk({ text, purchaseId: pu?.id, receiptId: pu?.upfrontPayment?.id, receiptNo: pu?.upfrontPayment?.paymentNo, medicineId: j.id });
     setF({ ...EMPTY_MASTER, minStock: f.minStock, reorderLevel: f.reorderLevel });
+    setVatExempt(false);
     setSt({ ...EMPTY_STOCK });
     setP({ ...p, invoiceNo: "", paidAmount: "", paymentReference: "", creditDueDate: "" });
     setIdempotencyKey(newKey());
@@ -169,6 +171,10 @@ export default function Medicines() {
             {field("barcode", t("barcode"))}
             {field("minStock", t("minStock"), { type: "number" })}
             {field("reorderLevel", t("reorderLevel"), { type: "number" })}
+            <label style={{ display: "flex", gap: 6, alignItems: "center", fontWeight: 400 }}>
+              <input type="checkbox" style={{ width: "auto" }} checked={vatExempt} onChange={(e) => setVatExempt(e.target.checked)} data-testid="vat-exempt" />
+              VAT-exempt item (no VAT on sales)
+            </label>
           </div>
 
           {isAdmin && (

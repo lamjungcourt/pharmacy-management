@@ -18,5 +18,7 @@ export const medicineMasterInput = z
     barcode: optionalText(100),
     minStock: count("minStock").default(0),
     reorderLevel: z.union([count("reorderLevel"), z.undefined()]),
+    // RC3: VAT-exempt item (no VAT on sales of it).
+    vatExempt: z.boolean({ invalid_type_error: "vatExempt must be true or false" }).optional().default(false),
   })
   .transform((m) => ({ ...m, reorderLevel: m.reorderLevel ?? m.minStock }));

@@ -1,4 +1,5 @@
 "use client";
+import SaleEditModal from "@/components/SaleEditModal";
 import { useEffect, useState } from "react";
 import { useI18n } from "@/lib/i18n";
 import ConfirmReasonDialog from "@/components/ConfirmReasonDialog";
@@ -18,6 +19,7 @@ export default function SalesHistoryPage() {
   const [to, setTo] = useState("");
   const [admin, setAdmin] = useState(false);
   const [voiding, setVoiding] = useState<Sale | null>(null);
+  const [editing, setEditing] = useState<number | null>(null);
   const [msg, setMsg] = useState("");
   useEffect(() => {
     fetch("/api/auth/me").then((r) => (r.ok ? r.json() : null)).then((m) => setAdmin(m?.role === "PHARMACY_ADMIN")).catch(() => {});
@@ -74,7 +76,9 @@ export default function SalesHistoryPage() {
                 <td>{s.paymentMethod}{s.cancelled ? ` (${t("cancelled")})` : ""}</td>
                 <td>
                   <a className="ghost printLink" href={`/billing/print/${s.id}`} target="_blank" rel="noreferrer">🖨️ {t("print")}</a>
+                  {admin && !s.cancelled && <button className="ghost" style={{ marginLeft: 6 }} onClick={() => { setMsg(""); setEditing(s.id); }} data-testid={`edit-${s.id}`}>Edit</button>}
                   {admin && !s.cancelled && <button className="ghost danger" style={{ marginLeft: 6 }} onClick={() => { setMsg(""); setVoiding(s); }} data-testid={`void-${s.id}`}>Void</button>}
+                  {(s as any).editCount > 0 && <span className="badge warn" style={{ marginLeft: 6 }} title="This bill was edited; earlier versions are kept">revised</span>}
                   {s.cancelled && s.cancelReason && <span className="muted" title={s.cancelReason}> · {s.cancelReason}</span>}
                 </td>
               </tr>
@@ -83,6 +87,9 @@ export default function SalesHistoryPage() {
         </table>
       </div>
       {msg && <p className="notice">{msg}</p>}
+      {editing != null && (
+        <SaleEditModal saleId={editing} onClose={() => setEditing(null)} onSaved={(m) => { setEditing(null); setMsg(m); load(); }} />
+      )}
       {voiding && (
         <ConfirmReasonDialog
           title={`Void ${voiding.invoiceNo}?`}

@@ -1,4 +1,5 @@
 "use client";
+import PurchaseEditModal from "@/components/PurchaseEditModal";
 import { useCallback, useEffect, useState, use } from "react";
 import Link from "next/link";
 import SupplierPaymentModal, { type PaymentResult } from "@/components/SupplierPaymentModal";
@@ -19,7 +20,7 @@ const methodLabel: Record<string, string> = { CASH: "Cash", BANK: "Bank", CHEQUE
 
 type Item = {
   id: number; quantity: number; freeQuantity: number; purchaseRate: number; sellingRate: number;
-  discount: number; vat: number; amount: number; ccRate?: number | null; mrp?: number | null;
+  discount: number; vat: number; vatRate?: number | null; amount: number; ccRate?: number | null; mrp?: number | null; medicineId: number;
   medicine: { name: string; genericName?: string | null; strength?: string | null; dosageForm?: string | null; unit?: string | null };
   batch: { batchNumber: string; expiryDate: string };
 };
@@ -46,6 +47,7 @@ export default function PurchaseDetail({ params }: { params: Promise<{ id: strin
   const [msg, setMsg] = useState("");
   const [paying, setPaying] = useState(false);
   const [voiding, setVoiding] = useState(false);
+  const [editing, setEditing] = useState(false);
 
   const load = useCallback(() => {
     fetch(`/api/purchases/${id}`)
@@ -96,10 +98,12 @@ export default function PurchaseDetail({ params }: { params: Promise<{ id: strin
       <div className="noprint invoiceToolbar">
         <Link href="/purchases" className="ghost" style={{ padding: "9px 14px", borderRadius: 8, textDecoration: "none" }}>← Purchases</Link>
         {!cancelled && purchase.supplier && due > 0 && <button className="ghost" onClick={() => setPaying(true)}>💵 Record payment</button>}
+        {!cancelled && <button className="ghost" onClick={() => { setMsg(""); setEditing(true); }} data-testid="edit-purchase">✏️ Edit purchase</button>}
         {!cancelled && <button className="ghost danger" onClick={() => setVoiding(true)}>Void purchase</button>}
         <button onClick={() => window.print()}>🖨️ Print</button>
       </div>
       {msg && <p className="notice noprint">{msg}</p>}
+      {editing && <PurchaseEditModal purchase={purchase as any} onClose={() => setEditing(false)} onSaved={(m) => { setEditing(false); setMsg(m); load(); }} />}
       {cancelled && (
         <p className="notice error">
           This purchase was voided{purchase.cancelledAt ? ` on ${new Date(purchase.cancelledAt).toLocaleString()}` : ""}

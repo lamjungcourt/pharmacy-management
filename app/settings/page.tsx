@@ -10,6 +10,8 @@ type Profile = {
   address?: string;
   logoUrl?: string;
   vatRate?: number | string;
+  vatPricingMode?: "EXCLUSIVE" | "INCLUSIVE";
+  enforceMrpCeiling?: boolean;
   allowExpiredSales?: boolean;
 };
 
@@ -66,6 +68,8 @@ export default function Settings() {
         body: JSON.stringify({
           ...s,
           vatRate: Number(s.vatRate ?? 0),
+          vatPricingMode: s.vatPricingMode ?? "EXCLUSIVE",
+          enforceMrpCeiling: s.enforceMrpCeiling !== false,
           allowExpiredSales: Boolean(s.allowExpiredSales),
         }),
       });
@@ -154,9 +158,31 @@ export default function Settings() {
           VAT Rate (%) — optional; 0 = no VAT. Cashiers can also untick VAT on any bill.
           <input
             type="number"
+            min="0"
+            max="100"
+            step="0.01"
             value={s.vatRate ?? 0}
             onChange={(e) => set("vatRate", e.target.value as any)}
           />
+        </label>
+        <label>
+          Selling prices and VAT
+          <select value={s.vatPricingMode ?? "EXCLUSIVE"} onChange={(e) => set("vatPricingMode", e.target.value as any)} data-testid="vat-mode">
+            <option value="EXCLUSIVE">VAT is added on top of the selling price (VAT-exclusive)</option>
+            <option value="INCLUSIVE">Selling prices already include VAT (VAT-inclusive)</option>
+          </select>
+          <small className="muted" style={{ display: "block", fontWeight: 400 }}>
+            Applies to new bills only — every bill keeps the VAT rate and method it was made with. Mark individual medicines as VAT-exempt on the Medicines page.
+          </small>
+        </label>
+        <label>
+          <input
+            type="checkbox"
+            checked={s.enforceMrpCeiling !== false}
+            onChange={(e) => set("enforceMrpCeiling", e.target.checked)}
+            data-testid="mrp-ceiling"
+          />{" "}
+          Enforce the MRP ceiling (never sell or price above the MRP printed on the pack)
         </label>
         <label>
           <input
