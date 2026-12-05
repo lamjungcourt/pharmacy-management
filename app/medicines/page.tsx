@@ -97,11 +97,11 @@ export default function Medicines() {
       setMsg("Select the vendor for a credit purchase so the amount owed is tracked.");
       return;
     }
-    setSaving(true);
     if (!vatChoice) {
       setMsg("Choose the VAT classification of this medicine (VAT applicable, VAT exempt, or classify later).");
       return;
     }
+    setSaving(true);
     const body: Record<string, unknown> = { ...f, vatExempt: vatChoice === "EXEMPT" ? true : vatChoice === "APPLICABLE" ? false : null };
     if (hasStock) {
       Object.assign(body, st, { entryType, idempotencyKey });
@@ -378,7 +378,7 @@ export default function Medicines() {
 
 /** RC3.1: VAT classification badge. */
 function VatBadge({ v }: { v: boolean | null | undefined }) {
-  if (v === true) return <span className="badge ok" title="No VAT on sales">Exempt</span>;
-  if (v === false) return <span className="badge" title="VAT charged on sales">VAT</span>;
+  if (v === true) return <span className="badge ok" title="No VAT on sales">VAT exempt</span>;
+  if (v === false) return <span className="badge" title="VAT charged on sales">VAT applicable</span>;
   return <span className="badge warn" title="Not classified yet — an admin must choose">⚠️ Not set</span>;
 }

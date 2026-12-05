@@ -187,7 +187,8 @@ export default function Settings() {
           </select>
           <small className="muted" style={{ display: "block", fontWeight: 400 }}>
             {typeof s.unclassifiedMedicines === "number" && s.unclassifiedMedicines > 0
-              ? <>⚠️ {s.unclassifiedMedicines} medicine(s) are not classified yet — <a href="/medicines?vat=unclassified">classify them on the Medicines page</a>.</>
+              ? <>⚠️ {s.unclassifiedMedicines} medicine(s) are not classified yet — {/* eslint-disable-next-line @next/next/no-html-link-for-pages -- full load so the Medicines page reads its ?vat filter */}
+                <a href="/medicines?vat=unclassified">classify them on the Medicines page</a>.</>
               : "All active medicines have a VAT classification."}{" "}
             Bills without VAT are never blocked. Each bill records the VAT class it was sold with.
           </small>
