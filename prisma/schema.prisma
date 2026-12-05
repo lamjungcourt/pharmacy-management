@@ -1,0 +1,935 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// SUPER_ADMIN: platform administrator — belongs to no pharmacy (DB CHECK) and has no
+// access to any pharmacy's business data. PHARMACY_ADMIN: full control of one pharmacy.
+// CASHIER: staff of one pharmacy, limited by User.permissions.
+enum Role {
+  PHARMACY_ADMIN
+  CASHIER
+  SUPER_ADMIN
+}
+
+// SECURITY: sign-in, passwords, users. PLATFORM: pharmacies and other Super Admin actions.
+// BUSINESS: purchases, payments, stock... (written from later milestones).
+enum AuditCategory {
+  SECURITY
+  PLATFORM
+  BUSINESS
+}
+
+enum PaymentMethod {
+  CASH
+  CARD
+  BANK
+  WALLET
+}
+
+enum StockType {
+  PURCHASE
+  SALE
+  RETURN
+  ADJUSTMENT
+  PURCHASE_RETURN
+  DAMAGED
+  EXPIRED
+}
+
+enum PurchaseStatus {
+  PENDING
+  COMPLETED
+  CANCELLED
+}
+
+enum PurchasePaymentType {
+  CASH
+  CREDIT
+}
+
+// Where a SupplierPayment row came from.
+enum SupplierPaymentSource {
+  MANUAL // recorded from the supplier payment form
+  PURCHASE_UPFRONT // amount paid while recording a purchase
+  BACKFILL // created by the one-time supplier-ledger backfill for legacy data
+}
+
+enum SupplierPaymentStatus {
+  ACTIVE
+  VOIDED
+}
+
+// How a supplier was paid. Separate from PaymentMethod (used by sales) so supplier
+// methods such as CHEQUE never appear in billing.
+enum SupplierPaymentMethod {
+  CASH
+  BANK
+  CHEQUE
+  WALLET
+  CARD
+}
+
+enum PharmacyStatus {
+  ACTIVE
+  SUSPENDED
+}
+
+// A pharmacy (tenant). Every business record belongs to exactly one pharmacy.
+// Holds the pharmacy's own profile (replaces the single-row ShopSettings).
+model Pharmacy {
+  id                         Int                         @id @default(autoincrement())
+  // Short permanent code, e.g. PH-0001.
+  code                       String                      @unique
+  name                       String
+  panVat                     String?
+  regNo                      String?
+  email                      String?
+  address                    String?
+  phone                      String?
+  logoUrl                    String?
+  // Official payment QR code printed on every bill (image as a data URL; validated
+  // PNG/JPEG/WebP). Optional; only a Pharmacy Admin can upload, replace or remove it.
+  paymentQr                  String?
+  paymentQrUpdatedAt         DateTime?
+  allowExpiredSales          Boolean                     @default(false)
+  vatRate                    Float                       @default(0)
+  status                     PharmacyStatus              @default(ACTIVE)
+  // Set by a Super Admin (reason required); every user of a suspended pharmacy is
+  // blocked on their next request. Data is never deleted.
+  suspendedAt                DateTime?
+  suspendReason              String?
+  createdAt                  DateTime                    @default(now())
+  updatedAt                  DateTime                    @updatedAt
+  users                      User[]
+  medicines                  Medicine[]
+  medicineBatches            MedicineBatch[]
+  suppliers                  Supplier[]
+  customers                  Customer[]
+  supplierPayments           SupplierPayment[]
+  supplierPaymentAllocations SupplierPaymentAllocation[]
+  customerPayments           CustomerPayment[]
+  customerPaymentAllocations CustomerPaymentAllocation[]
+  purchases                  Purchase[]
+  purchaseReturns            PurchaseReturn[]
+  purchaseReturnItems        PurchaseReturnItem[]
+  purchaseItems              PurchaseItem[]
+  sales                      Sale[]
+  saleItems                  SaleItem[]
+  returns                    Return[]
+  returnItems                ReturnItem[]
+  stockTransactions          StockTransaction[]
+  documentSequences          DocumentSequence[]
+  auditLogs                  AuditLog[]
+  subscription               Subscription?
+  subscriptionPeriods        SubscriptionPeriod[]
+  importJobs                 ImportJob[]
+  customerAdjustments        CustomerAdjustment[]
+  subscriptionEvents         SubscriptionEvent[]
+}
+
+// Per-pharmacy document numbers (INV, SPR, PRN, MED...). `next` is the next number to
+// issue; it is incremented inside the same transaction as the document (row lock), so
+// numbers are never reused and every pharmacy has its own series.
+model DocumentSequence {
+  pharmacyId Int
+  type       String
+  next       Int
+  pharmacy   Pharmacy @relation(fields: [pharmacyId], references: [id], onDelete: Restrict)
+
+  @@id([pharmacyId, type])
+}
+
+model User {
+  id                      Int                @id @default(autoincrement())
+  // Owning pharmacy (tenant). Every query is scoped to it (lib/tenant.ts); a DB trigger
+  // rejects links to another pharmacy's rows. NULL if and only if role = SUPER_ADMIN
+  // (DB CHECK "User_platform_role_has_no_pharmacy").
+  pharmacyId              Int?
+  pharmacy                Pharmacy?          @relation(fields: [pharmacyId], references: [id], onDelete: Restrict)
+  name                    String
+  username                String             @unique
+  passwordHash            String
+  role                    Role               @default(CASHIER)
+  // CASHIER only: { module: [actions] } (lib/permissions.ts). NULL = default cashier
+  // preset. Ignored for PHARMACY_ADMIN (always everything in the pharmacy).
+  permissions             Json?
+  // Set when an account is created for someone or its password is reset by someone else:
+  // until the user picks their own password every page and API except change-password
+  // is blocked.
+  mustChangePassword      Boolean            @default(false)
+  // Part of the login token. Incremented on password change/reset, role or permission
+  // change and deactivation, which ends every existing session at its next request.
+  tokenVersion            Int                @default(0)
+  isActive                Boolean            @default(true)
+  lastLoginAt             DateTime?
+  passwordChangedAt       DateTime?
+  // True only for the original/root admin account. That one account can never be
+  // demoted or deleted by anyone, so the shop can never lock itself out of Admin
+  // access. Every other account — even ones later promoted to ADMIN — stays fully
+  // upgradable/downgradable by an admin at any time.
+  isProtected             Boolean            @default(false)
+  sales                   Sale[]
+  purchasesCreated        Purchase[]         @relation("PurchaseCreatedBy")
+  purchasesCancelled      Purchase[]         @relation("PurchaseCancelledBy")
+  supplierPaymentsCreated SupplierPayment[]  @relation("SupplierPaymentCreatedBy")
+  supplierPaymentsVoided  SupplierPayment[]  @relation("SupplierPaymentVoidedBy")
+  purchaseReturnsCreated  PurchaseReturn[]   @relation("PurchaseReturnCreatedBy")
+  stockTransactions       StockTransaction[]
+  createdAt               DateTime           @default(now())
+
+  @@index([pharmacyId])
+}
+
+/// Login-attempt protection (lib/login-throttle.ts): failed sign-in counters keyed by the
+/// typed username and, behind a trusted proxy, the client IP. Not tenant data (sign-in
+/// happens before a pharmacy is known). Rows expire on their own.
+model LoginThrottle {
+  key         String    @id @db.VarChar(200)
+  failures    Int       @default(0)
+  windowStart DateTime  @db.Timestamptz(3)
+  lockedUntil DateTime? @db.Timestamptz(3)
+  expiresAt   DateTime  @db.Timestamptz(3)
+
+  @@index([expiresAt])
+}
+
+// Append-only audit trail (a DB trigger rejects UPDATE and DELETE). Actor details are
+// copied, not linked, so deleting a user never needs to touch audit rows. Written in the
+// same transaction as the action it records (lib/audit.ts).
+model AuditLog {
+  id            Int           @id @default(autoincrement())
+  createdAt     DateTime      @default(now())
+  // NULL = platform-level event (e.g. Super Admin sign-in).
+  pharmacyId    Int?
+  pharmacy      Pharmacy?     @relation(fields: [pharmacyId], references: [id], onDelete: Restrict)
+  actorUserId   Int?
+  actorUsername String?
+  actorRole     Role?
+  category      AuditCategory
+  action        String
+  entity        String
+  entityId      String?
+  reason        String?
+  metadata      Json?
+  ip            String?
+  userAgent     String?
+
+  @@index([pharmacyId, createdAt])
+  @@index([category, createdAt])
+  @@index([action])
+}
+
+// ---------------------------------------------------------------------------------------
+// Subscriptions (M3). Status is never stored: it is calculated from these dates by
+// lib/subscription.ts (SUSPENDED > ACTIVE > TRIAL > EXPIRED). Super Admin manages them;
+// pharmacy users only read their own.
+
+// Platform-level price list. Never deleted (only deactivated); a paid period keeps a
+// snapshot of the plan it was bought under.
+model SubscriptionPlan {
+  id          Int                  @id @default(autoincrement())
+  code        String               @unique
+  name        String
+  description String?
+  months      Int
+  // NPR. NULL = not for sale yet.
+  price       Decimal?             @db.Decimal(12, 2)
+  isActive    Boolean              @default(true)
+  sortOrder   Int                  @default(0)
+  createdAt   DateTime             @default(now())
+  updatedAt   DateTime             @updatedAt
+  periods     SubscriptionPeriod[]
+}
+
+// One per pharmacy. trialStartsAt / originalTrialEndsAt are the first trial and can never
+// change (DB trigger). trialEndsAt moves only through a trial extension, which records
+// the previous value in SubscriptionEvent.
+model Subscription {
+  id                  Int      @id @default(autoincrement())
+  pharmacyId          Int      @unique
+  pharmacy            Pharmacy @relation(fields: [pharmacyId], references: [id], onDelete: Restrict)
+  trialStartsAt       DateTime
+  originalTrialEndsAt DateTime
+  trialEndsAt         DateTime
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
+}
+
+// Paid time (append-only). Written by payment approval / manual activation in M4;
+// M3 only reads it for the status calculation.
+model SubscriptionPeriod {
+  id          Int               @id @default(autoincrement())
+  pharmacyId  Int
+  pharmacy    Pharmacy          @relation(fields: [pharmacyId], references: [id], onDelete: Restrict)
+  planId      Int?
+  plan        SubscriptionPlan? @relation(fields: [planId], references: [id], onDelete: Restrict)
+  planName    String
+  months      Int
+  price       Decimal?          @db.Decimal(12, 2)
+  startsAt    DateTime
+  endsAt      DateTime
+  source      String
+  grantedById Int?
+  createdAt   DateTime          @default(now())
+
+  @@index([pharmacyId, endsAt])
+}
+
+enum SubscriptionEventType {
+  TRIAL_STARTED
+  TRIAL_EXTENDED
+  SUSPENDED
+  REACTIVATED
+}
+
+// Permanent subscription history (append-only, DB trigger).
+model SubscriptionEvent {
+  id                  Int                   @id @default(autoincrement())
+  pharmacyId          Int
+  pharmacy            Pharmacy              @relation(fields: [pharmacyId], references: [id], onDelete: Restrict)
+  type                SubscriptionEventType
+  // "migration", "platform", "recovery-cli"
+  source              String
+  days                Int?
+  reason              String?
+  // Status just before the event (TRIAL / ACTIVE / EXPIRED / SUSPENDED).
+  previousStatus      String?
+  previousTrialEndsAt DateTime?
+  newTrialEndsAt      DateTime?
+  // Trial extension: "EXTENDED_RUNNING_TRIAL" or "RESTARTED_AFTER_EXPIRY".
+  basis               String?
+  actorUserId         Int?
+  actorUsername       String?
+  createdAt           DateTime              @default(now())
+
+  @@index([pharmacyId, createdAt])
+}
+
+// DEPRECATED since M1: the pharmacy profile now lives in Pharmacy. This single row was
+// copied into Pharmacy #1 by migration 20261008000000_tenant_expand and is no longer read
+// or written by the app. Kept (not dropped) so the upgrade stays reversible.
+model ShopSettings {
+  id                Int     @id @default(1)
+  name              String  @default("My Pharmacy")
+  panVat            String?
+  regNo             String?
+  email             String?
+  address           String?
+  phone             String?
+  logoUrl           String?
+  allowExpiredSales Boolean @default(false)
+  vatRate           Float   @default(0)
+}
+
+model Medicine {
+  id                  Int                  @id @default(autoincrement())
+  // Owning pharmacy (tenant). Every query is scoped to it (lib/tenant.ts); a DB trigger
+  // rejects links to another pharmacy's rows and any change of pharmacyId.
+  pharmacyId          Int
+  pharmacy            Pharmacy             @relation(fields: [pharmacyId], references: [id], onDelete: Restrict)
+  name                String
+  genericName         String?
+  manufacturer        String?
+  category            String?
+  dosageForm          String?
+  strength            String?
+  unit                String               @default("unit")
+  // Unique within the pharmacy (two pharmacies may both have MED-00001).
+  sku                 String
+  barcode             String?
+  minStock            Int                  @default(0)
+  reorderLevel        Int                  @default(0)
+  isActive            Boolean              @default(true)
+  createdAt           DateTime             @default(now())
+  updatedAt           DateTime             @updatedAt
+  batches             MedicineBatch[]
+  saleItems           SaleItem[]
+  purchaseItems       PurchaseItem[]
+  purchaseReturnItems PurchaseReturnItem[]
+  stockTransactions   StockTransaction[]
+
+  @@unique([pharmacyId, sku])
+  @@unique([pharmacyId, barcode])
+  @@index([pharmacyId])
+}
+
+model MedicineBatch {
+  id                  Int                  @id @default(autoincrement())
+  // Owning pharmacy (tenant). Every query is scoped to it (lib/tenant.ts); a DB trigger
+  // rejects links to another pharmacy's rows and any change of pharmacyId.
+  pharmacyId          Int
+  pharmacy            Pharmacy             @relation(fields: [pharmacyId], references: [id], onDelete: Restrict)
+  medicineId          Int
+  batchNumber         String
+  purchaseRate        Float
+  sellingRate         Float
+  // Maximum retail price printed on the pack (separate from the selling price and
+  // purchase cost). Null = not recorded (older stock is never guessed).
+  mrp                 Float?
+  quantity            Int                  @default(0)
+  expiryDate          DateTime
+  supplierId          Int?
+  medicine            Medicine             @relation(fields: [medicineId], references: [id], onDelete: Cascade)
+  supplier            Supplier?            @relation(fields: [supplierId], references: [id], onDelete: SetNull)
+  stockTransactions   StockTransaction[]
+  saleItems           SaleItem[]
+  purchaseItems       PurchaseItem[]
+  purchaseReturnItems PurchaseReturnItem[]
+
+  @@unique([medicineId, batchNumber])
+  @@index([pharmacyId])
+}
+
+model Supplier {
+  id                Int                         @id @default(autoincrement())
+  // Owning pharmacy (tenant). Every query is scoped to it (lib/tenant.ts); a DB trigger
+  // rejects links to another pharmacy's rows and any change of pharmacyId.
+  pharmacyId        Int
+  pharmacy          Pharmacy                    @relation(fields: [pharmacyId], references: [id], onDelete: Restrict)
+  name              String
+  company           String?
+  contactPerson     String?
+  phone             String?
+  address           String?
+  email             String?
+  // Legacy combined PAN/VAT field, kept so existing data/prints keep working.
+  panVat            String?
+  // New, separately-tracked identifiers (requirement: PAN, VAT, registration number).
+  pan               String?
+  vatNo             String?
+  regNo             String?
+  paymentTerms      String?
+  // Amount already owed to this supplier when they were added (must be >= 0).
+  // Editable only until the supplier has any purchase/payment/return.
+  openingBalance    Float                       @default(0)
+  notes             String?
+  isActive          Boolean                     @default(true)
+  // CACHE of the supplier ledger balance (lib/supplier-ledger.ts):
+  //   openingBalance + non-cancelled purchases - active payments - purchase returns.
+  // Positive = payable to supplier, negative = supplier advance/credit.
+  // Never incremented/decremented by hand — always recomputed inside the same
+  // transaction as the change, and verified by the reconciliation check.
+  dueAmount         Float                       @default(0)
+  // One-time snapshot of dueAmount taken by the supplier-ledger backfill (audit/rollback).
+  legacyDueAmount   Float?
+  createdAt         DateTime                    @default(now())
+  batches           MedicineBatch[]
+  purchases         Purchase[]
+  payments          SupplierPayment[]
+  allocations       SupplierPaymentAllocation[]
+  purchaseReturns   PurchaseReturn[]
+  stockTransactions StockTransaction[]
+
+  @@index([pharmacyId])
+}
+
+model Customer {
+  id                Int                  @id @default(autoincrement())
+  // Owning pharmacy (tenant). Every query is scoped to it (lib/tenant.ts); a DB trigger
+  // rejects links to another pharmacy's rows and any change of pharmacyId.
+  pharmacyId        Int
+  pharmacy          Pharmacy             @relation(fields: [pharmacyId], references: [id], onDelete: Restrict)
+  name              String
+  phone             String?
+  address           String?
+  email             String?
+  panVat            String?
+  openingBalance    Float                @default(0)
+  isActive          Boolean              @default(true)
+  dueAmount         Float                @default(0)
+  createdAt         DateTime             @default(now())
+  sales             Sale[]
+  payments          CustomerPayment[]
+  stockTransactions StockTransaction[]
+  adjustments       CustomerAdjustment[]
+
+  @@index([pharmacyId])
+}
+
+// Money paid to a supplier. Rows are never deleted: a mistaken payment is VOIDED
+// (with who/when/why), which keeps the supplier ledger fully auditable.
+model SupplierPayment {
+  id             Int                         @id @default(autoincrement())
+  // Owning pharmacy (tenant). Every query is scoped to it (lib/tenant.ts); a DB trigger
+  // rejects links to another pharmacy's rows and any change of pharmacyId.
+  pharmacyId     Int
+  pharmacy       Pharmacy                    @relation(fields: [pharmacyId], references: [id], onDelete: Restrict)
+  // Permanent payment/receipt number, e.g. SPR-000042: one sequence for every method,
+  // assigned from the pharmacy's own SPR sequence (DocumentSequence) inside the create
+  // transaction, never reused (kept on void). Unique within the pharmacy.
+  paymentNo      String?
+  supplierId     Int
+  // Purchase this payment was recorded with (PURCHASE_UPFRONT only). Informational:
+  // payments are allocated strictly FIFO (oldest dues first) — see SupplierPaymentAllocation.
+  purchaseId     Int?
+  amount         Float
+  // Stored in the pre-existing "note" column (no data migration needed).
+  notes          String?                     @map("note")
+  paidDate       DateTime                    @default(now())
+  // Null only for legacy rows recorded before payment methods were captured.
+  method         SupplierPaymentMethod?
+  reference      String?
+  source         SupplierPaymentSource       @default(MANUAL)
+  status         SupplierPaymentStatus       @default(ACTIVE)
+  createdById    Int?
+  createdAt      DateTime                    @default(now())
+  voidedAt       DateTime?
+  voidedById     Int?
+  voidReason     String?
+  // Client-generated key so a double-submitted form records the payment only once.
+  idempotencyKey String?
+  supplier       Supplier                    @relation(fields: [supplierId], references: [id], onDelete: Restrict)
+  purchase       Purchase?                   @relation(fields: [purchaseId], references: [id], onDelete: SetNull)
+  createdBy      User?                       @relation("SupplierPaymentCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+  voidedBy       User?                       @relation("SupplierPaymentVoidedBy", fields: [voidedById], references: [id], onDelete: SetNull)
+  allocations    SupplierPaymentAllocation[]
+
+  @@unique([pharmacyId, paymentNo])
+  @@unique([pharmacyId, idempotencyKey])
+  @@index([supplierId, paidDate])
+  @@index([supplierId, status])
+  @@index([pharmacyId])
+}
+
+// How supplier credits (payments, purchase returns) settle supplier debits
+// (purchases, or the opening balance when purchaseId is null). Maintained only by the
+// allocator in lib/supplier-ledger.ts: payments always settle the oldest dues first
+// (FIFO); a purchase return first reduces its own purchase.
+// Rows are never deleted. When an allocation stops applying (payment void, purchase
+// void, return priority, reconciliation rebuild) it is RELEASED (releasedAt +
+// releaseReason) and stays as audit history; only rows with releasedAt = null count.
+// DB CHECK constraints (migration SQL): amount > 0 and exactly one of
+// paymentId / purchaseReturnId is set.
+model SupplierPaymentAllocation {
+  id               Int              @id @default(autoincrement())
+  // Owning pharmacy (tenant). Every query is scoped to it (lib/tenant.ts); a DB trigger
+  // rejects links to another pharmacy's rows and any change of pharmacyId.
+  pharmacyId       Int
+  pharmacy         Pharmacy         @relation(fields: [pharmacyId], references: [id], onDelete: Restrict)
+  supplierId       Int
+  amount           Float
+  paymentId        Int?
+  purchaseReturnId Int?
+  // null = applied to the supplier's opening balance
+  purchaseId       Int?
+  createdAt        DateTime         @default(now())
+  // Set when this allocation no longer applies (kept for audit; excluded from balances).
+  releasedAt       DateTime?
+  releaseReason    String?
+  supplier         Supplier         @relation(fields: [supplierId], references: [id], onDelete: Restrict)
+  payment          SupplierPayment? @relation(fields: [paymentId], references: [id], onDelete: Restrict)
+  purchaseReturn   PurchaseReturn?  @relation(fields: [purchaseReturnId], references: [id], onDelete: Restrict)
+  purchase         Purchase?        @relation(fields: [purchaseId], references: [id], onDelete: Restrict)
+
+  @@index([supplierId])
+  @@index([paymentId])
+  @@index([purchaseReturnId])
+  @@index([purchaseId])
+  @@index([pharmacyId])
+}
+
+model CustomerPayment {
+  id             Int                         @id @default(autoincrement())
+  // Owning pharmacy (tenant). Every query is scoped to it (lib/tenant.ts); a DB trigger
+  // rejects links to another pharmacy's rows and any change of pharmacyId.
+  pharmacyId     Int
+  pharmacy       Pharmacy                    @relation(fields: [pharmacyId], references: [id], onDelete: Restrict)
+  customerId     Int
+  saleId         Int?
+  amount         Float
+  note           String?
+  // Receipt number (CPR-00001), method and reference; idempotencyKey makes a double
+  // submit save once. Older payments have these empty.
+  paymentNo      String?
+  method         PaymentMethod?
+  reference      String?
+  idempotencyKey String?
+  createdById    Int?
+  allocations    CustomerPaymentAllocation[]
+  paidDate       DateTime                    @default(now())
+  customer       Customer                    @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  sale           Sale?                       @relation(fields: [saleId], references: [id], onDelete: SetNull)
+
+  @@unique([pharmacyId, idempotencyKey])
+  @@index([pharmacyId])
+}
+
+model Purchase {
+  id                Int                         @id @default(autoincrement())
+  // Owning pharmacy (tenant). Every query is scoped to it (lib/tenant.ts); a DB trigger
+  // rejects links to another pharmacy's rows and any change of pharmacyId.
+  pharmacyId        Int
+  pharmacy          Pharmacy                    @relation(fields: [pharmacyId], references: [id], onDelete: Restrict)
+  supplierId        Int?
+  invoiceNo         String?
+  purchaseDate      DateTime                    @default(now())
+  status            PurchaseStatus              @default(COMPLETED)
+  subtotal          Float                       @default(0)
+  discountAmount    Float                       @default(0)
+  // Invoice-level discount (one discount for the whole bill). It is also spread over
+  // the lines' "discount" so line amounts stay net (returns credit the net rate);
+  // discountAmount is the total of all discounts. Old purchases: 0 / null / false.
+  invoiceDiscount   Float                       @default(0)
+  discountPercent   Float?
+  // Round the payable total to the nearest rupee (like supplier bills); the
+  // difference is kept here so total = lines + roundingAmount.
+  roundOff          Boolean                     @default(false)
+  roundingAmount    Float                       @default(0)
+  vatAmount         Float                       @default(0)
+  totalAmount       Float
+  // CACHE: sum of payment allocations to this purchase (up-front payment, later
+  // payments and supplier advance applied FIFO). Recomputed, never set by hand.
+  paidAmount        Float                       @default(0)
+  // CACHE: sum of purchase-return credit allocated to this purchase.
+  returnedAmount    Float                       @default(0)
+  // Cash (paid in full/part now) vs Credit (owed to the vendor). Each carries its
+  // own date: paidDate is when cash actually changed hands; creditDueDate is when a
+  // credit purchase is expected to be settled.
+  paymentType       PurchasePaymentType         @default(CASH)
+  paidDate          DateTime?
+  creditDueDate     DateTime?
+  // Scanned/photographed supplier invoice, stored as a data URL (same pattern as
+  // ShopSettings.logoUrl) so a purchase's source document travels with the record.
+  invoiceFileUrl    String?
+  invoiceFileName   String?
+  notes             String?
+  createdById       Int?
+  // Void audit (status = CANCELLED).
+  cancelledAt       DateTime?
+  cancelledById     Int?
+  cancelReason      String?
+  // Client-generated key so a double-submitted purchase form is recorded only once.
+  idempotencyKey    String?
+  supplier          Supplier?                   @relation(fields: [supplierId], references: [id], onDelete: SetNull)
+  createdBy         User?                       @relation("PurchaseCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+  cancelledBy       User?                       @relation("PurchaseCancelledBy", fields: [cancelledById], references: [id], onDelete: SetNull)
+  items             PurchaseItem[]
+  payments          SupplierPayment[]
+  allocations       SupplierPaymentAllocation[]
+  returns           PurchaseReturn[]
+  stockTransactions StockTransaction[]
+  createdAt         DateTime                    @default(now())
+  updatedAt         DateTime                    @updatedAt
+
+  @@unique([pharmacyId, supplierId, invoiceNo])
+  @@unique([pharmacyId, idempotencyKey])
+  @@index([supplierId, purchaseDate])
+  @@index([pharmacyId])
+}
+
+model PurchaseReturn {
+  id          Int                         @id @default(autoincrement())
+  // Owning pharmacy (tenant). Every query is scoped to it (lib/tenant.ts); a DB trigger
+  // rejects links to another pharmacy's rows and any change of pharmacyId.
+  pharmacyId  Int
+  pharmacy    Pharmacy                    @relation(fields: [pharmacyId], references: [id], onDelete: Restrict)
+  // Human-readable number, e.g. PRN-000007.
+  returnNo    String?
+  supplierId  Int?
+  // Purchase the goods came from. Null only for legacy returns and for stock that
+  // was never purchased through the app (e.g. seeded batches).
+  purchaseId  Int?
+  returnDate  DateTime                    @default(now())
+  reason      String?
+  // Credit owed back by the supplier for this return.
+  totalAmount Float
+  createdById Int?
+  createdAt   DateTime                    @default(now())
+  supplier    Supplier?                   @relation(fields: [supplierId], references: [id], onDelete: SetNull)
+  purchase    Purchase?                   @relation(fields: [purchaseId], references: [id], onDelete: SetNull)
+  createdBy   User?                       @relation("PurchaseReturnCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+  items       PurchaseReturnItem[]
+  allocations SupplierPaymentAllocation[]
+
+  @@unique([pharmacyId, returnNo])
+  @@index([supplierId, returnDate])
+  @@index([pharmacyId])
+}
+
+model PurchaseReturnItem {
+  id             Int            @id @default(autoincrement())
+  // Owning pharmacy (tenant). Every query is scoped to it (lib/tenant.ts); a DB trigger
+  // rejects links to another pharmacy's rows and any change of pharmacyId.
+  pharmacyId     Int
+  pharmacy       Pharmacy       @relation(fields: [pharmacyId], references: [id], onDelete: Restrict)
+  returnId       Int
+  medicineId     Int
+  batchId        Int
+  // Purchase line the goods came from (null for legacy/unlinked returns).
+  purchaseItemId Int?
+  quantity       Int
+  purchaseRate   Float
+  // Net credit per unit (purchase line amount / paid quantity: includes line
+  // discount and VAT). Null on legacy rows, which used purchaseRate.
+  unitCredit     Float?
+  amount         Float
+  return         PurchaseReturn @relation(fields: [returnId], references: [id], onDelete: Cascade)
+  medicine       Medicine       @relation(fields: [medicineId], references: [id])
+  batch          MedicineBatch  @relation(fields: [batchId], references: [id])
+  purchaseItem   PurchaseItem?  @relation(fields: [purchaseItemId], references: [id], onDelete: SetNull)
+
+  @@index([pharmacyId])
+}
+
+model PurchaseItem {
+  id           Int                  @id @default(autoincrement())
+  // Owning pharmacy (tenant). Every query is scoped to it (lib/tenant.ts); a DB trigger
+  // rejects links to another pharmacy's rows and any change of pharmacyId.
+  pharmacyId   Int
+  pharmacy     Pharmacy             @relation(fields: [pharmacyId], references: [id], onDelete: Restrict)
+  purchaseId   Int
+  medicineId   Int
+  batchId      Int
+  quantity     Int
+  freeQuantity Int                  @default(0)
+  purchaseRate Float
+  // Selling rate set for the batch at the time of this purchase (snapshot; the batch's
+  // *current* sellingRate can move on later purchases without rewriting this history row).
+  sellingRate  Float                @default(0)
+  discount     Float                @default(0)
+  vat          Float                @default(0)
+  amount       Float                @default(0)
+  // Rate quoted for the free units ("CC rate"), entered manually and optional. For
+  // information and printing only: it never changes the payable or stock valuation.
+  ccRate       Float?
+  // MRP printed on the pack for this purchase line (optional).
+  mrp          Float?
+  purchase     Purchase             @relation(fields: [purchaseId], references: [id], onDelete: Cascade)
+  medicine     Medicine             @relation(fields: [medicineId], references: [id])
+  batch        MedicineBatch        @relation(fields: [batchId], references: [id])
+  returnItems  PurchaseReturnItem[]
+
+  @@index([pharmacyId])
+}
+
+model Sale {
+  id                 Int                         @id @default(autoincrement())
+  // Owning pharmacy (tenant). Every query is scoped to it (lib/tenant.ts); a DB trigger
+  // rejects links to another pharmacy's rows and any change of pharmacyId.
+  pharmacyId         Int
+  pharmacy           Pharmacy                    @relation(fields: [pharmacyId], references: [id], onDelete: Restrict)
+  // INV-00001, from the pharmacy's own INV sequence; unique within the pharmacy.
+  invoiceNo          String
+  saleDate           DateTime                    @default(now())
+  customerId         Int?
+  cashierId          Int
+  subtotal           Float
+  discount           Float                       @default(0)
+  tax                Float                       @default(0)
+  total              Float
+  paid               Float
+  change             Float
+  paymentMethod      PaymentMethod
+  cancelled          Boolean                     @default(false)
+  // Void (cancellation) is a recorded reversal: who, when, why, and any cash handed back.
+  cancelledAt        DateTime?
+  cancelledById      Int?
+  cancelReason       String?
+  voidRefund         Float                       @default(0)
+  // One key per bill on the billing screen: a double click saves the sale once.
+  idempotencyKey     String?
+  paymentAllocations CustomerPaymentAllocation[]
+  customer           Customer?                   @relation(fields: [customerId], references: [id], onDelete: SetNull)
+  cashier            User                        @relation(fields: [cashierId], references: [id])
+  items              SaleItem[]
+  payments           CustomerPayment[]
+  stockTransactions  StockTransaction[]
+  // Back-relation for Return.sale (required for the schema to validate; no column).
+  returns            Return[]
+
+  @@unique([pharmacyId, invoiceNo])
+  @@unique([pharmacyId, idempotencyKey])
+  @@index([pharmacyId])
+}
+
+model SaleItem {
+  id           Int           @id @default(autoincrement())
+  // Owning pharmacy (tenant). Every query is scoped to it (lib/tenant.ts); a DB trigger
+  // rejects links to another pharmacy's rows and any change of pharmacyId.
+  pharmacyId   Int
+  pharmacy     Pharmacy      @relation(fields: [pharmacyId], references: [id], onDelete: Restrict)
+  saleId       Int
+  medicineId   Int
+  batchId      Int
+  quantity     Int
+  sellingRate  Float
+  purchaseRate Float
+  discount     Float         @default(0)
+  amount       Float
+  sale         Sale          @relation(fields: [saleId], references: [id], onDelete: Cascade)
+  medicine     Medicine      @relation(fields: [medicineId], references: [id])
+  batch        MedicineBatch @relation(fields: [batchId], references: [id])
+  returnItems  ReturnItem[]
+
+  @@index([pharmacyId])
+}
+
+model Return {
+  id             Int            @id @default(autoincrement())
+  // Owning pharmacy (tenant). Every query is scoped to it (lib/tenant.ts); a DB trigger
+  // rejects links to another pharmacy's rows and any change of pharmacyId.
+  pharmacyId     Int
+  pharmacy       Pharmacy       @relation(fields: [pharmacyId], references: [id], onDelete: Restrict)
+  saleId         Int
+  returnDate     DateTime       @default(now())
+  reason         String?
+  totalAmount    Float
+  // Recorded settlement (returns made by this version; older returns keep 0 / false):
+  //   creditAmount = reduction of what the customer owes on that invoice
+  //   refundAmount = money handed back to the customer
+  //   totalAmount  = creditAmount + refundAmount (value at the bill's net rate)
+  returnNo       String?
+  settled        Boolean        @default(false)
+  creditAmount   Float          @default(0)
+  refundAmount   Float          @default(0)
+  refundMethod   PaymentMethod?
+  createdById    Int?
+  idempotencyKey String?
+  items          ReturnItem[]
+  sale           Sale           @relation(fields: [saleId], references: [id])
+
+  @@unique([pharmacyId, idempotencyKey])
+  @@index([pharmacyId])
+}
+
+model ReturnItem {
+  id         Int      @id @default(autoincrement())
+  // Owning pharmacy (tenant). Every query is scoped to it (lib/tenant.ts); a DB trigger
+  // rejects links to another pharmacy's rows and any change of pharmacyId.
+  pharmacyId Int
+  pharmacy   Pharmacy @relation(fields: [pharmacyId], references: [id], onDelete: Restrict)
+  returnId   Int
+  saleItemId Int
+  quantity   Int
+  amount     Float
+  return     Return   @relation(fields: [returnId], references: [id], onDelete: Cascade)
+  saleItem   SaleItem @relation(fields: [saleItemId], references: [id])
+
+  @@index([pharmacyId])
+}
+
+// Every physical stock movement, of any kind, is recorded here. This is the single
+// source of truth for "Medicine Stock History" (requirement #8): it always carries
+// which medicine and batch moved, why (type + reference/purchase/sale link), who
+// triggered it, and the resulting balance — never hand-typed, always derived from
+// the transaction that caused it.
+model StockTransaction {
+  id           Int           @id @default(autoincrement())
+  // Owning pharmacy (tenant). Every query is scoped to it (lib/tenant.ts); a DB trigger
+  // rejects links to another pharmacy's rows and any change of pharmacyId.
+  pharmacyId   Int
+  pharmacy     Pharmacy      @relation(fields: [pharmacyId], references: [id], onDelete: Restrict)
+  medicineId   Int?
+  batchId      Int
+  type         StockType
+  quantity     Int
+  quantityIn   Int           @default(0)
+  quantityOut  Int           @default(0)
+  balanceAfter Int?
+  reference    String?
+  supplierId   Int?
+  customerId   Int?
+  purchaseId   Int?
+  saleId       Int?
+  userId       Int?
+  createdAt    DateTime      @default(now())
+  medicine     Medicine?     @relation(fields: [medicineId], references: [id], onDelete: SetNull)
+  batch        MedicineBatch @relation(fields: [batchId], references: [id], onDelete: Cascade)
+  supplier     Supplier?     @relation(fields: [supplierId], references: [id], onDelete: SetNull)
+  customer     Customer?     @relation(fields: [customerId], references: [id], onDelete: SetNull)
+  purchase     Purchase?     @relation(fields: [purchaseId], references: [id], onDelete: SetNull)
+  sale         Sale?         @relation(fields: [saleId], references: [id], onDelete: SetNull)
+  user         User?         @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@index([pharmacyId])
+}
+
+// ---------------------------------------------------------------------------------
+// Import (M4). One row per uploaded file. A PREVIEW changes nothing in the business
+// tables; COMMITTED means every valid row was saved in one transaction (created and
+// updated record ids are kept in `result`). Rows are kept for the history page.
+enum ImportStatus {
+  PREVIEW
+  COMMITTED
+  CANCELLED
+  FAILED
+}
+
+model ImportJob {
+  id                Int          @id @default(autoincrement())
+  // Owning pharmacy (tenant): scoped like every business table (lib/tenant.ts).
+  pharmacyId        Int
+  pharmacy          Pharmacy     @relation(fields: [pharmacyId], references: [id], onDelete: Restrict)
+  dataset           String
+  fileName          String
+  fileType          String
+  fileHash          String
+  status            ImportStatus @default(PREVIEW)
+  options           Json?
+  rows              Json
+  summary           Json
+  result            Json?
+  failureReason     String?
+  createdById       Int
+  createdByUsername String
+  createdAt         DateTime     @default(now())
+  committedById     Int?
+  committedAt       DateTime?
+  updatedAt         DateTime     @updatedAt
+
+  @@index([pharmacyId, createdAt])
+  @@index([pharmacyId, fileHash])
+}
+
+// ---------------------------------------------------------------------------------
+// Customer ledger adjustments. An authorised (Pharmacy Admin) correction of a
+// customer's receivable, with a reason. Permanent: never edited or deleted (database
+// trigger) — a mistake is corrected by an opposite adjustment. DEBIT raises what the
+// customer owes, CREDIT lowers it. Saved in the same transaction as Customer.dueAmount.
+enum CustomerAdjustmentType {
+  DEBIT
+  CREDIT
+}
+
+model CustomerAdjustment {
+  id                Int                    @id @default(autoincrement())
+  // Owning pharmacy (tenant): scoped like every business table (lib/tenant.ts).
+  pharmacyId        Int
+  pharmacy          Pharmacy               @relation(fields: [pharmacyId], references: [id], onDelete: Restrict)
+  customerId        Int
+  customer          Customer               @relation(fields: [customerId], references: [id], onDelete: Restrict)
+  type              CustomerAdjustmentType
+  amount            Float
+  reason            String
+  adjustmentDate    DateTime
+  createdById       Int
+  createdByUsername String
+  createdAt         DateTime               @default(now())
+  idempotencyKey    String
+
+  @@unique([pharmacyId, idempotencyKey])
+  @@index([pharmacyId, customerId])
+}
+
+// Which credit sale (or the opening balance, saleId = null) each customer payment paid,
+// oldest dues first (FIFO). Written once when the payment is recorded; never edited.
+model CustomerPaymentAllocation {
+  id         Int             @id @default(autoincrement())
+  pharmacyId Int
+  pharmacy   Pharmacy        @relation(fields: [pharmacyId], references: [id], onDelete: Restrict)
+  paymentId  Int
+  payment    CustomerPayment @relation(fields: [paymentId], references: [id], onDelete: Restrict)
+  saleId     Int?
+  sale       Sale?           @relation(fields: [saleId], references: [id], onDelete: Restrict)
+  amount     Float
+  createdAt  DateTime        @default(now())
+
+  @@index([pharmacyId])
+  @@index([paymentId])
+  @@index([saleId])
+}

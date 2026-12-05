@@ -1,0 +1,392 @@
+AWS RUNBOOK — FRESH INSTALLATION of Pharmacy Management (single-AZ)
+==================================================================
+Applies to: the release candidate zip named in its file name, checked by SHA-256.
+Scope: a NEW, EMPTY installation on AWS. No customer laptop database is backed up,
+copied, migrated, changed or deleted in this workflow. No historical records move.
+
+APPROVAL GATES (nothing crosses a gate without the owner's explicit approval)
+  G1  create the STAGING environment on AWS
+  G2  staging accepted (all checks in Part 8 passed and signed)
+  G3  create the PRODUCTION environment and install
+  G4  customer acceptance (Part 11) — production handed over
+  Separately: any GitHub push; any data repair or "--apply" (none is part of this
+  fresh installation).
+
+Tested versions: Node.js 22, PostgreSQL 16, Next.js 15.5.28, Prisma 6.
+Everything below runs the same way in staging and production; only names differ
+(pharmacy-staging-* / pharmacy-prod-*). Staging and production share NOTHING
+(separate database, secrets, buckets, domain names).
+
+===========================================================================
+PART 1 — Decisions and prerequisites (before G1)
+===========================================================================
+1.1 AWS account: root user with MFA and no access keys; an admin IAM user/role
+    with MFA for the work; CloudTrail enabled (management events, all regions);
+    billing alerts on; AWS Budgets (Part 7.6).
+1.2 Region: ap-south-1 (Mumbai) unless decided otherwise.
+1.3 Domain: e.g. pharmacy.<customer-domain> for production and
+    staging-pharmacy.<customer-domain> for staging; DNS in Route 53 or the
+    existing DNS provider (a CNAME/alias to the load balancer).
+1.4 Network option (cost decision, see the cost estimate):
+      A  app server in a PRIVATE subnet + NAT Gateway (preferred, ~USD 45/month more)
+      B  app server in a public subnet with NO inbound rule except from the load
+         balancer, no SSH, no public service ports (cheaper)
+    The app needs OUTBOUND internet for installing (npm registry, Prisma engine
+    download), OS updates and Systems Manager. The database never needs it.
+1.5 Instance sizes: EC2 t4g.small (2 GB; a 2 GB swap file for the build) and
+    RDS db.t4g.micro (1 GB) single-AZ, PostgreSQL 16, gp3 20 GB.
+1.6 Backup retention: RDS automated backups 14 days (1-35 possible); daily
+    logical dumps in S3 kept 90 days.
+1.7 Alert recipients: owner e-mail (SNS); optional SMS (paid per message).
+
+===========================================================================
+PART 2 — Build the environment (staging first, after G1)
+===========================================================================
+Create in this order. Names show staging; production repeats with -prod.
+2.1 VPC 10.20.0.0/16 with two Availability Zones (the load balancer and the RDS
+    subnet group require two AZs even for a single-AZ database):
+      public subnets  10.20.0.0/24, 10.20.1.0/24  -> load balancer (and NAT, option A)
+      private subnets 10.20.10.0/24, 10.20.11.0/24 -> app server (option A), database
+    Option A: one NAT Gateway in one public subnet; private route table 0.0.0.0/0 -> NAT.
+    S3 gateway endpoint on the private route table (free; keeps S3 traffic off NAT).
+2.2 Security groups (no rule allows 0.0.0.0/0 except ALB 80/443):
+      sg-alb : inbound 443 and 80 from 0.0.0.0/0 (during first-time setup: ONLY
+               the operator's IP — Part 5.1); outbound to sg-app 3000
+      sg-app : inbound 3000 ONLY from sg-alb; NO port 22; outbound 443 (updates,
+               npm, SSM, AWS APIs) and 5432 to sg-db
+      sg-db  : inbound 5432 ONLY from sg-app; no outbound needed
+2.3 KMS: AWS-managed keys (aws/rds, aws/ebs, aws/s3, aws/secretsmanager) are
+    enough; customer-managed keys only if required by policy.
+2.4 RDS for PostgreSQL 16 (latest minor), db.t4g.micro, Single-AZ, gp3 20 GB with
+    storage autoscaling up to 50 GB, storage ENCRYPTED, "Publicly accessible" = NO,
+    subnet group = the two private subnets, security group sg-db, master
+    password MANAGED IN SECRETS MANAGER, automated backups 14 days, backup
+    window 20:30-21:00 UTC (02:15-02:45 Nepal), maintenance window Sunday
+    21:00-21:30 UTC, deletion protection ON, Performance Insights free tier,
+    enhanced monitoring off (cost), auto minor version upgrade ON.
+    Parameter group: rds.force_ssl = 1; log_min_duration_statement = 2000.
+2.5 S3 buckets (Block Public Access ON, default encryption SSE-S3 or SSE-KMS,
+    versioning ON):
+      pharmacy-staging-releases-<account>  release zips (read-only for the app role)
+      pharmacy-staging-backups-<account>   daily dumps; lifecycle: delete after 90
+                                           days, noncurrent versions after 30 days
+2.6 IAM role for the app instance (instance profile), least privilege:
+      AmazonSSMManagedInstanceCore; CloudWatchAgentServerPolicy;
+      s3:GetObject on the releases bucket; s3:PutObject (+ListBucket) on the
+      backups bucket prefix; secretsmanager:GetSecretValue / ssm:GetParameter on
+      THIS environment's secrets only.
+2.7 Secrets (one place per environment, never in the zip, the repository, a
+    ticket or a chat):
+      Secrets Manager  rds master secret (created by RDS)
+      Secrets Manager  pharmacy-staging/app   JSON: DATABASE_URL, SESSION_SECRET
+      Secrets Manager  pharmacy-staging/setup JSON: ADMIN_INITIAL_PASSWORD,
+                       SUPER_ADMIN_USERNAME, SUPER_ADMIN_PASSWORD (deleted after
+                       first-time setup, Part 5.6)
+    SESSION_SECRET: 48+ random bytes (e.g. openssl rand -base64 48).
+    (SSM Parameter Store SecureString is an acceptable cheaper alternative.)
+2.8 EC2: Amazon Linux 2023 arm64, t4g.small, private subnet (A) or public subnet
+    (B), sg-app, the instance profile, IMDSv2 REQUIRED, root volume gp3 20 GB
+    ENCRYPTED, no key pair. Enable "Stop protection" and termination protection.
+2.9 ACM certificate for the staging host name (DNS validation), in ap-south-1.
+2.10 Application Load Balancer (internet-facing, two public subnets, sg-alb):
+      listener 80  -> redirect to HTTPS 443 (HTTP 301)
+      listener 443 -> ACM certificate, security policy
+                      ELBSecurityPolicy-TLS13-1-2-2021-06, forward to target group
+      target group: instance, HTTP 3000, health check GET /login, 200, interval
+                    30 s, healthy 2 / unhealthy 3
+      attributes: drop invalid header fields = ON; X-Forwarded-For processing =
+                  append (default; the app trusts exactly 1 hop); idle timeout 60 s;
+                  deletion protection ON; access logs optional (to S3, small cost)
+2.11 DNS: staging host name -> alias/CNAME to the load balancer.
+2.12 AWS WAF web ACL on the load balancer: AWS managed Core rule set and Known
+     bad inputs; rate-based rule on URI path /api/auth/login, e.g. 100 requests
+     per 5 minutes per IP -> block. (Defence in depth; the app itself also locks
+     sign-ins.)
+
+===========================================================================
+PART 3 — Prepare the server (Session Manager shell; no SSH)
+===========================================================================
+3.1 sudo dnf -y update
+    sudo dnf -y install nodejs22 nodejs22-npm postgresql16 unzip jq amazon-cloudwatch-agent
+    (If the package names differ on the current Amazon Linux 2023 release, use the
+     equivalent Node.js 22 and PostgreSQL 16 client packages; record what was used.)
+    node -v   -> v22.x        psql --version -> 16.x
+3.2 Swap for the build (2 GB):
+    sudo dd if=/dev/zero of=/swapfile bs=1M count=2048 && sudo chmod 600 /swapfile
+    sudo mkswap /swapfile && sudo swapon /swapfile
+    echo '/swapfile swap swap defaults 0 0' | sudo tee -a /etc/fstab
+3.3 Service account and folders:
+    sudo useradd --system --home-dir /opt/pharmacy --create-home --shell /sbin/nologin pharmacy
+    sudo mkdir -p /opt/pharmacy/releases /etc/pharmacy
+    sudo chown -R pharmacy: /opt/pharmacy       (npm needs a writable home for its cache)
+    sudo chmod 750 /etc/pharmacy
+3.4 RDS CA bundle for verified TLS:
+    sudo curl -fsS -o /etc/pharmacy/rds-ca.pem https://truststore.pki.rds.amazonaws.com/ap-south-1/ap-south-1-bundle.pem
+3.5 Time: Amazon Linux uses the Amazon Time Sync Service (chrony) by default;
+    the server stays on UTC (the app shows Nepal time itself).
+
+===========================================================================
+PART 4 — Database roles and the empty database
+===========================================================================
+4.1 From the app server (the database is reachable only from there), with the RDS
+    master secret (fetch it with aws secretsmanager get-secret-value; do not
+    write it to a file):
+      psql "host=<rds-endpoint> port=5432 dbname=postgres user=<master> sslmode=verify-full sslrootcert=/etc/pharmacy/rds-ca.pem"
+    then:
+      CREATE ROLE pharmacy_owner LOGIN PASSWORD '<generated, store in the app secret>';
+      CREATE DATABASE pharmacy OWNER pharmacy_owner ENCODING 'UTF8' TEMPLATE template0;
+      REVOKE ALL ON DATABASE pharmacy FROM PUBLIC;
+      GRANT CONNECT ON DATABASE pharmacy TO pharmacy_owner;
+    The master user is used for nothing else.
+    (Planned hardening, to be tested in staging only: a separate runtime role
+     with data-only privileges; until that test passes, the app uses
+     pharmacy_owner, which is NOT a superuser.)
+4.2 App secret DATABASE_URL (Prisma format, TLS verified):
+      postgresql://pharmacy_owner:<password>@<rds-endpoint>:5432/pharmacy?schema=public&sslmode=require&sslcert=/etc/pharmacy/rds-ca.pem&sslaccept=strict
+    Staging check: connections fail when the CA file is wrong (proves
+    verification), and SELECT ssl FROM pg_stat_ssl WHERE pid = pg_backend_pid()
+    shows t.
+
+===========================================================================
+PART 5 — Install the verified release and first-time setup
+===========================================================================
+5.1 During setup the load balancer accepts only the operator's IP (sg-alb), so
+    nobody else can reach the sign-in page before the passwords are changed.
+5.2 Upload the release zip to the releases bucket (from the reviewer's computer).
+    On the server:
+      cd /tmp && aws s3 cp s3://pharmacy-staging-releases-<account>/PHARMACY-RELEASE-<commit>.zip .
+      sha256sum PHARMACY-RELEASE-<commit>.zip     -> must equal the approved value
+      sudo -u pharmacy unzip -q PHARMACY-RELEASE-<commit>.zip -d /opt/pharmacy/releases/<commit>
+      cd /opt/pharmacy/releases/<commit>/pharmacy-management
+      ls -a | grep -c '^\.env$'                   -> 0 (no settings file in the package)
+5.3 Runtime settings file, written from the app secret (root-owned, readable by
+    the service group only; never copied anywhere else):
+      /etc/pharmacy/pharmacy.env   (mode 0640, owner root, group pharmacy)
+        NODE_ENV=production
+        DATABASE_URL=...            (from the secret)
+        SESSION_SECRET=...          (from the secret)
+        LOGIN_TRUSTED_PROXY_HOPS=1  (exactly one proxy: the load balancer)
+        NEXT_TELEMETRY_DISABLED=1
+        PORT=3000
+      Login limits keep their defaults (10 per account, 5 per account+IP, 20 per
+      IP, 15-minute window, 15-minute lock) unless decided otherwise.
+5.4 Build (as the service user, with the settings loaded):
+      sudo -u pharmacy bash -c 'set -a; . /etc/pharmacy/pharmacy.env; set +a; cd /opt/pharmacy/releases/<commit>/pharmacy-management && npm ci && npm run build'
+    -> ends without errors.
+5.5 Migrations on the EMPTY database:
+      ... npm run db:migrate:status   -> lists all 15 migrations as not yet applied
+      ... npm run db:migrate:deploy   -> "All migrations have been successfully applied."
+      ... npm run db:migrate:status   -> "Database schema is up to date!"
+    (Fresh database: no baseline, no resolve, no reset is ever needed. Anything
+     else reported -> STOP.)
+5.6 First-time setup — creates the pharmacy (PH-0001) with its 14-day trial, the
+    protected Pharmacy Admin "admin" and the Super Admin. In production the
+    command refuses to start without a strong ADMIN_INITIAL_PASSWORD (12+
+    characters, not the development default) and SUPER_ADMIN_PASSWORD:
+      read the setup secret into the CURRENT SHELL ONLY (not into pharmacy.env), then
+      ... npm run db:seed
+    Expected: "Pharmacy PH-0001 ... is ready", admin and the Super Admin created,
+    both "must choose a new password at first sign-in".
+    Then immediately: sign in as admin and as the Super Admin over HTTPS and set
+    their own passwords; delete the setup secret; close the shell.
+    NEVER run on staging/production: db:cleanup-demo, db:reset-to-admin-only,
+    db:push. (The in-app demo-data load/clear is refused in production.)
+5.7 Pharmacy profile: the setup creates a PLACEHOLDER profile ("Himalayan Care
+    Pharmacy", sample address, phone, PAN 600123456, VAT 13 %). Replace ALL of it
+    with the customer's real details in Settings before the first bill.
+5.8 Service (systemd), /etc/systemd/system/pharmacy.service:
+      [Unit]
+      Description=Pharmacy Management
+      After=network-online.target
+      Wants=network-online.target
+      [Service]
+      User=pharmacy
+      Group=pharmacy
+      EnvironmentFile=/etc/pharmacy/pharmacy.env
+      WorkingDirectory=/opt/pharmacy/current
+      ExecStart=/usr/bin/npm run start -- -p 3000
+                 (use the path printed by "command -v npm" if it is not /usr/bin/npm)
+      Restart=on-failure
+      RestartSec=5
+      NoNewPrivileges=true
+      ProtectSystem=full
+      PrivateTmp=true
+      StandardOutput=journal
+      StandardError=journal
+      [Install]
+      WantedBy=multi-user.target
+    sudo ln -sfn /opt/pharmacy/releases/<commit>/pharmacy-management /opt/pharmacy/current
+    sudo systemctl daemon-reload && sudo systemctl enable --now pharmacy
+    The target group shows the instance "healthy"; the startup log shows no
+    "[startup] WARNING".
+5.9 Open sg-alb to 0.0.0.0/0 on 80/443 only after 5.6 and 5.7 are done.
+
+===========================================================================
+PART 6 — Backups
+===========================================================================
+6.1 RDS automated backups (point-in-time restore, 14 days) — on from Part 2.4.
+6.2 Daily logical dump to S3 (systemd timer on the app server, 02:45 Nepal time):
+      /usr/local/bin/pharmacy-backup.sh (root, 0750):
+        set -euo pipefail
+        set -a; . /etc/pharmacy/pharmacy.env; set +a
+        f=/var/tmp/pharmacy-$(date -u +%Y%m%dT%H%M%SZ).dump
+        pg_dump --format=custom --no-owner --file="$f" "<libpq form of DATABASE_URL with sslmode=verify-full sslrootcert=/etc/pharmacy/rds-ca.pem>"
+        pg_restore --list "$f" > /dev/null          # the file is readable
+        sha256sum "$f" > "$f.sha256"
+        aws s3 cp "$f" s3://pharmacy-<env>-backups-<account>/daily/ --only-show-errors
+        aws s3 cp "$f.sha256" s3://pharmacy-<env>-backups-<account>/daily/ --only-show-errors
+        rm -f "$f" "$f.sha256"
+      A failure exits non-zero; the timer's unit failure is logged and alarmed (7.4).
+6.3 Before EVERY future release migration: a manual RDS snapshot named
+    pre-<commit>-<date>, kept until that release is accepted.
+
+===========================================================================
+PART 7 — Monitoring and alerts (SNS topic -> owner e-mail)
+===========================================================================
+7.1 Load balancer: HealthyHostCount < 1 for 2 minutes; HTTPCode_Target_5XX_Count
+    > 10 in 5 minutes; HTTPCode_ELB_5XX_Count > 10 in 5 minutes.
+7.2 EC2: StatusCheckFailed_System -> alarm WITH the EC2 "recover" action;
+    StatusCheckFailed_Instance; CPU > 80 % for 15 minutes; disk used > 80 % and
+    memory used > 90 % (CloudWatch agent).
+7.3 RDS: CPUUtilization > 80 % for 15 minutes; FreeStorageSpace < 4 GB;
+    FreeableMemory < 100 MB; DatabaseConnections > 80; RDS event subscription
+    (failure, low storage, maintenance, backup) -> SNS.
+7.4 Logs: journald of pharmacy.service and the backup timer -> CloudWatch Logs
+    (agent), retention 90 days. Metric filters + alarms on "[startup] WARNING",
+    "[security] sign-in temporarily locked" (more than 5 per hour) and the backup
+    job failure.
+7.5 Optional external check: Route 53 health check on https://<host>/login.
+7.6 AWS Budgets: monthly cost budget at the approved estimate, alerts at 80 % and
+    100 % actual and 100 % forecast, to the owner.
+
+===========================================================================
+PART 8 — Staging verification (all must pass before G2; write results down)
+===========================================================================
+8.1 Package: SHA-256 of the installed zip = approved value; /opt/pharmacy/current
+    points to that commit.
+8.2 HTTPS: http://host -> 301 to https://; certificate valid for the host name;
+    TLS 1.2+ only (e.g. openssl s_client -tls1_1 fails); the session cookie is
+    Secure, HttpOnly, SameSite=Lax.
+8.3 First-time setup (Part 5.6/5.7): admin and Super Admin forced to change
+    their passwords before anything else; old setup passwords no longer work;
+    the setup secret is deleted; the pharmacy profile shows the real details.
+8.4 Roles and permissions: the Super Admin sees only the Platform area (pharmacy
+    business pages and APIs refused); create a Cashier with the standard set ->
+    can bill, cannot open Users, Settings, Audit Log, purchase costs or stock
+    adjustment; grant stock adjustment -> now allowed; the Pharmacy Admin cannot
+    create a Super Admin.
+8.5 Subscription/trial: status TRIAL, 14 days from setup (database clock), banner
+    and Subscription page correct; the Super Admin extends the trial (reason
+    required) -> history and audit entry; optional: suspend and reactivate.
+8.6 Initial medicine and stock entry: add 3 medicines with batch, expiry, buy
+    price, selling price and MRP; one purchase with an invoice discount; the
+    Stock page and Stock Ledger agree; a selling price above MRP is flagged.
+    Optional: a small Excel import (20 rows) and its error report.
+8.7 Daily flow: a bill (VAT on/off) printed to PDF; a return of one unit; void of
+    a test bill (reason, admin only); a credit customer with a payment (receipt
+    number) and the Customer Ledger; a supplier payment and the Supplier Ledger.
+    Then remove nothing: staging data stays as test evidence.
+8.8 Security:
+    - sign-in lockout: from one test IP, 5 wrong passwords for a test user ->
+      the 6th try (even with the correct password) answers "Too many failed
+      sign-in attempts..." with Retry-After; another IP can still sign in; the
+      audit log shows LOGIN_FAILED x5 and LOGIN_LOCKED x1 with the real client IP.
+    - demo tools: as the Pharmacy Admin, POST /api/seed and POST /api/reset
+      (with RESET) answer 403 "Demo data tools are disabled on this production
+      installation."; the Settings page has no "Clear Demo Data" panel.
+    - from the internet: port 5432 of the RDS endpoint and port 22/3000 of the
+      app server are not reachable (connection times out); RDS "Publicly
+      accessible" = No; sg-db only from sg-app.
+    - IMDSv2 required; EBS and RDS encrypted; no secret value in the zip, the
+      repository, /opt/pharmacy or the shell history (only /etc/pharmacy/pharmacy.env).
+    - error responses show no internal details (e.g. a malformed JSON body -> a
+      short error text only).
+8.9 Backup and restore test:
+    - run the dump timer once by hand -> the dump and its .sha256 are in S3.
+    - restore that dump into a NEW temporary database on the same RDS instance
+      (createdb pharmacy_restore_test; pg_restore --no-owner --exit-on-error)
+      and compare row counts of Sale, Customer, Medicine, MedicineBatch, Purchase.
+    - restore the latest automated snapshot (or point in time) into a NEW
+      temporary RDS instance; point a temporary copy of the app at it only from
+      the server shell; npm run platform:verify-integrity and
+      npm run db:reconcile-suppliers must finish (CLEAN); then delete the
+      temporary instance and database.
+    - write down how long each restore took (the real recovery time).
+8.10 Monitoring: stop the service for 3 minutes -> HealthyHostCount alarm e-mail
+     arrives; start it -> OK e-mail. Budget alert e-mail address confirmed.
+8.11 Rollback rehearsal:
+     - code: install the same zip a second time into a second release folder,
+       switch /opt/pharmacy/current to it and back, restart -> healthy each time
+       (this is the exact procedure for a future release).
+     - data: the snapshot restore in 8.9 is the data rollback rehearsal.
+
+===========================================================================
+PART 9 — Production (after G2 and G3)
+===========================================================================
+Repeat Parts 2-7 with the production names, a separate domain name, separate
+secrets and buckets, and the same approved zip (same SHA-256). Run Part 8.1-8.6,
+8.8-8.10 again (8.7 with clearly named test records that the owner agrees to
+keep or voids them through the app; nothing is deleted from the database).
+
+===========================================================================
+PART 10 — Rollback
+===========================================================================
+First installation: there is no earlier version on AWS. If production is not
+accepted, nothing has to be rolled back on the customer's side (the fresh
+installation never touched any laptop database); production can stay closed
+(sg-alb restricted) until fixed.
+Later releases (the procedure):
+  a) before: manual RDS snapshot pre-<commit>-<date>; note the current release
+     folder.
+  b) code-only rollback: point /opt/pharmacy/current back to the previous release
+     folder, systemctl restart pharmacy. Allowed when the new release's
+     migrations are additive (the release notes state it). Data entered in the
+     meantime stays.
+  c) data rollback: restore the pre-release snapshot (or point in time) into a
+     NEW RDS instance, verify it (integrity, supplier reconciliation), change
+     DATABASE_URL in the app secret and pharmacy.env, restart. The failed
+     database is kept untouched for investigation. Never overwrite, drop or
+     "reset" the production database. Data entered after the snapshot is not in
+     the restored copy (agree with the customer before choosing this).
+
+===========================================================================
+PART 11 — Customer acceptance (G4)
+===========================================================================
+With the customer, on production:
+  [ ] opens https://<host> from the shop computer(s) and phone; HTTP redirects
+  [ ] the owner signs in with their own password; the setup passwords are gone
+  [ ] pharmacy profile, PAN/VAT, address, phone and payment QR correct on a bill
+  [ ] cashier accounts created by the owner; cashier permissions as agreed
+  [ ] first real medicines and opening stock entered and checked on Stock
+  [ ] one real bill printed on the shop printer (format and Nepal date/time OK)
+  [ ] trial/subscription status and end date understood by the owner
+  [ ] who receives the alert e-mails; how to report a problem (support contacts)
+  [ ] backup schedule, retention and the last restore test date explained
+  [ ] signed acceptance: date, version (commit and SHA-256), names
+
+===========================================================================
+PART 12 — Single-AZ: what it means, and the upgrade path
+===========================================================================
+Limitations (accepted for cost):
+  - The database runs in ONE Availability Zone. If that instance or AZ fails,
+    the shop is offline until RDS recovers it or a point-in-time restore into a
+    new instance is done: typically tens of minutes, possibly hours in an AZ-wide
+    outage. Data loss is limited to the last few minutes (RDS archives
+    transaction logs about every 5 minutes; RPO about 5 minutes).
+  - Database maintenance (patching) causes a short outage (minutes) in the
+    maintenance window.
+  - ONE app server: if it fails, the EC2 "recover" alarm action restarts it on
+    healthy hardware (minutes); a lost instance is rebuilt from this runbook (or
+    an AMI) in about an hour. A release restart causes a few seconds of downtime.
+  - Option A uses one NAT Gateway in one AZ: if that AZ fails, the app loses
+    outbound internet (updates, SSM) but keeps serving.
+  - Backups are in the same region (another region copy is optional).
+Upgrade path (no application change needed: sessions are signed cookies,
+uploaded files and login counters live in the database):
+  1. RDS -> modify to Multi-AZ (standby in the second AZ; automatic failover in
+     about 1-2 minutes). Roughly doubles the database instance and storage cost.
+     Applied in the maintenance window or immediately (no downtime expected).
+  2. A second app server in the other AZ in the same target group (or an Auto
+     Scaling group of 2); releases then install on both before switching.
+  3. Option A: a second NAT Gateway (one per AZ).
+  4. Optional: copy daily backups / snapshots to a second region.
