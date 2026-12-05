@@ -1,4 +1,4 @@
-# Pharmacy Management System RC3 — Windows 11 setup (development / testing laptop)
+# Pharmacy Management System RC3 (1.3.1-rc3) — Windows 11 setup (development / testing laptop)
 
 This guide installs the **RC3 development release** on a Windows 11 laptop for testing.
 It uses a **separate development database** on the laptop itself. It never connects to,
@@ -160,6 +160,7 @@ or everything in one go: `npm run check`.
 | Port 3000 already in use | `npm run dev -- -p 3001` (or `npx next start -p 3001`). |
 | `Refusing to run tests against …` | `.env.test` must point at a database whose name contains `test`, not at `pharmacy_dev`. |
 | Prisma engine download fails | The first `npm ci` / `prisma generate` downloads Prisma's engine from binaries.prisma.sh — allow it through the firewall / proxy. |
+| A sale is refused "has no VAT classification yet" | Medicines → VAT filter "Not classified" → select → *Mark VAT applicable / exempt* (admin, reason), or choose a rule in Pharmacy Profile → "Medicines without a VAT classification". |
 | A sale is refused "above the MRP" | Settings → MRP ceiling is on (default). Correct the batch price (Medicines → medicine → Batches → Edit price) or switch the ceiling off in Pharmacy Profile. |
 
 ## Never do this on the test laptop

@@ -1,4 +1,34 @@
-# Pharmacy Management System — RC3 development release (1.3.0-rc3)
+# Pharmacy Management System — RC3 development release (1.3.1-rc3)
+
+## What changed in 1.3.1-rc3 (VAT invoice review, 5 Dec 2026)
+
+Review findings in 1.3.0-rc3 and their fixes:
+
+| Finding in 1.3.0-rc3 | Fix in 1.3.1-rc3 |
+|---|---|
+| The RC3 migration and the new-medicine form silently made every medicine "VAT applicable". | VAT classification is three-way: **VAT applicable / VAT exempt / Not classified**. Migration `20261205200000_rc3_1_vat_classification` resets RC3's default "applicable" to **Not classified**; medicines marked exempt, or classified by an admin in RC3 (audit log), keep their class. New medicines need an explicit choice (incl. "classify later"). |
+| No overview of classification. | Medicines list: **VAT column, VAT filter** (incl. "Not classified"), admin **bulk classification** with a required reason (audited per medicine). Medicine page: clear three-way selector (admin, reason, audited). Pharmacy Profile shows how many medicines are unclassified. |
+| An unclassified medicine would have been taxed without anyone deciding. | Pharmacy Profile → **"Medicines without a VAT classification"**: *Refuse to sell them on a VAT bill until classified* (default) / *Charge VAT* / *Charge no VAT* — an explicit, audited admin decision. Bills without VAT are never blocked. Billing shows each item's VAT class and warns before checkout. |
+| Printed bill: no per-line discount, VAT class or taxable amount; an exempt-only bill printed only "VAT: not applied". | **Itemised VAT bill**: medicine (batch / expiry), qty, unit price, discount, VAT class, taxable, VAT (blank for exempt medicines), amount; **VAT summary**: subtotal, discount, taxable amount, VAT @ rate, VAT-exempt amount, total VAT, grand total payable, paid, change. Built only from the saved bill; an on-screen warning appears if the lines ever do not add up. Pre-RC3 bills print as before. |
+| On a bill with VAT switched off, VAT-applicable medicines were counted as "exempt". | Reported and printed as **"sold without VAT"**, separate from VAT-exempt. |
+| A return stored only its total VAT. | **VAT per returned medicine** stored (`ReturnItem.vatAmount`) and checked by the reconciliation. |
+| VAT summary could not be traced to individual bills. | **Bill-by-bill VAT register** (incl. returns) on Reports, adding up exactly to the summary. Reconciliation rebuilds taxable / exempt values from the invoice lines independently. |
+| Sales report totals summed as floating point. | Summed in exact paisa — equals the sum of the invoices. |
+
+Purchase drafts, invoice editing, costing, footer branding and Support information are unchanged.
+
+**Tests:** 434 passed, 0 failed (RC3 1.3.0: 415). New: `tests/rc3-1-vat-invoice.test.ts` — the 9 requested
+scenarios with hand-checked figures (only applicable, only exempt, mixed, discount, VAT-inclusive,
+VAT-exclusive, partial return, full return, printed breakdown) plus classification rules, bulk
+classification, reconciliation (bills = VAT register = sales report) and the migration itself.
+
+**Before Monday:** after installing / upgrading, open *Medicines → VAT: Not classified* and classify the
+medicines (bulk action), or choose a rule in Pharmacy Profile. Until then, unclassified medicines cannot
+be sold on a VAT bill (they can on a bill without VAT).
+
+---
+
+# Earlier: 1.3.0-rc3
 
 **Status: development / testing release. Not deployed. Not for the live pharmacy database.**
 

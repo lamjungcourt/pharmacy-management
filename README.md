@@ -2,9 +2,9 @@
 
 A Next.js + TypeScript + PostgreSQL pharmacy management system with login-protected access, POS billing, printable invoices, inventory, purchases, returns, and reporting.
 
-> **Version 1.3.0-rc3 — development release (not deployed).** Based on RC2. Adds correct
+> **Version 1.3.1-rc3 — development release (not deployed).** Based on RC2. Adds correct
 > VAT (exempt items, inclusive/exclusive pricing, VAT summary with reconciliation, VAT on the
-> printed invoice), purchase drafts (Save / Resume / Preview / Finalize), sales invoice
+> itemised printed bill, medicine VAT classification without silent defaults), purchase drafts (Save / Resume / Preview / Finalize), sales invoice
 > editing with revisions, landed / average cost and the MRP ceiling.
 > See **`docs/RELEASE-NOTES-RC3.md`** (incl. known limitations), **`CHANGELOG.md`** and, for a
 > Windows 11 laptop, **`docs/WINDOWS-11-SETUP.md`**.

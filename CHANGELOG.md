@@ -1,5 +1,28 @@
 # Changelog
 
+## 1.3.1-rc3 — 2026-12-05 (development release, not deployed)
+
+VAT invoice review. Details: `docs/RELEASE-NOTES-RC3.md` (top section).
+
+### Added
+- Three-way medicine VAT classification (applicable / exempt / not classified); no silent defaults.
+- Pharmacy rule for unclassified medicines on VAT bills (default: refuse until classified), audited.
+- Medicines list VAT column, filter and admin bulk classification (`POST /api/medicines/vat-classification`).
+- Itemised printed bill with per-line discount, VAT class, taxable, VAT and a VAT summary (`lib/invoice-view.ts`).
+- VAT per returned medicine (`ReturnItem.vatAmount`); bill-by-bill VAT register in the VAT summary.
+- `tests/rc3-1-vat-invoice.test.ts` (19 tests).
+
+### Changed
+- VAT-applicable medicines on a bill without VAT are "sold without VAT", no longer counted as exempt.
+- Sales report totals summed in paisa.
+- Purchase lines: no default VAT % for unclassified medicines.
+
+### Fixed
+- Medicine form could stay on "Saving…" after a validation message (found by the browser check).
+
+### Database
+- Migration `20261205200000_rc3_1_vat_classification`.
+
 ## 1.3.0-rc3 — 2026-12-05 (development release, not deployed)
 
 Based on RC2 (`a7bf8c1`, 27 Oct 2026). **Not recovered December 4 code** — a new
