@@ -4,6 +4,8 @@ import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import DualDateInput from "@/components/DualDateInput";
 import { formatDual, nepalYmd } from "@/lib/nepali-date";
+import { allocate } from "@/lib/vat";
+import { landedUnitCosts, marginPercent, markupPercent } from "@/lib/pricing";
 
 type Batch = { id: number; batchNumber: string; purchaseRate?: number; sellingRate: number; mrp?: number | null; expiryDate: string; quantity: number };
 type Medicine = { id: number; name: string; sku: string; genericName?: string | null; strength?: string | null; batches: Batch[] };
@@ -11,7 +13,16 @@ type Supplier = { id: number; name: string; dueAmount: number; payable: number; 
 type Line = {
   medicineId: string; batchNumber: string; quantity: string; freeQuantity: string;
   purchaseRate: string; sellingRate: string; mrp: string; vat: string; expiryDate: string; ccRate: string;
+  /** RC3: VAT % of the line (after discounts). */
+  vatPercent: string;
 };
+type DraftRow = { id: number; version: number; invoiceNo: string | null; supplierName: string | null; lines: number; updatedAt: string; createdBy: string | null; updatedBy: string | null };
+type Preview = {
+  supplier: string | null; invoiceNo: string | null; paymentType: string; paidAmount: number; warnings: string[];
+  lines: { medicine: string; batchNumber: string; expiryDate: string; quantity: number; freeQuantity: number; purchaseRate: number; sellingRate: number; mrp: number | null; discount: number; vatRate: number | null; vat: number; amount: number; landedUnitCost: number; margin: number | null; markup: number | null }[];
+  totals: { subtotal: number; discountAmount: number; vatAmount: number; taxableAmount: number; landedCharges: number; roundingAmount: number; totalAmount: number };
+};
+const FORM_BACKUP = "pms.purchaseForm.v1";
 type PurchaseItem = { id: number; quantity: number; freeQuantity: number; purchaseRate: number; amount: number; medicine: { name: string }; batch: { batchNumber: string } };
 type Purchase = {
   id: number;
@@ -26,7 +37,7 @@ type Purchase = {
   items: PurchaseItem[];
 };
 
-const emptyLine = (): Line => ({ medicineId: "", batchNumber: "", quantity: "", freeQuantity: "0", purchaseRate: "", sellingRate: "", mrp: "", vat: "0", expiryDate: "", ccRate: "" });
+const emptyLine = (vatPercent = ""): Line => ({ medicineId: "", batchNumber: "", quantity: "", freeQuantity: "0", purchaseRate: "", sellingRate: "", mrp: "", vat: "0", expiryDate: "", ccRate: "", vatPercent });
 const todayNepal = () => nepalYmd(new Date());
 const newKey = () =>
   typeof crypto !== "undefined" && "randomUUID" in crypto ? crypto.randomUUID() : `k-${Date.now()}-${Math.random().toString(36).slice(2)}`;
@@ -50,7 +61,7 @@ function PurchasesPageInner() {
   const [invoiceFileName, setInvoiceFileName] = useState("");
   const [fileMsg, setFileMsg] = useState("");
   const searchParams = useSearchParams();
-  const [lines, setLines] = useState<Line[]>([emptyLine()]);
+  const [lines, setLines] = useState<Line[]>(() => [emptyLine()]);
   const [paidAmount, setPaidAmount] = useState("");
   const [paymentMethod, setPaymentMethod] = useState("CASH");
   const [paymentReference, setPaymentReference] = useState("");
@@ -60,6 +71,18 @@ function PurchasesPageInner() {
   const [lastReceipt, setLastReceipt] = useState<{ id: number; no: string } | null>(null);
   // One key per purchase being entered: a double click or a retried request is recorded once.
   const [idempotencyKey, setIdempotencyKey] = useState(newKey);
+  // ---- RC3: drafts, preview, VAT %, landed charges
+  const [defaultVat, setDefaultVat] = useState("");
+  const [landedCharges, setLandedCharges] = useState("");
+  const [draftId, setDraftId] = useState<number | null>(null);
+  const [draftVersion, setDraftVersion] = useState(0);
+  const [drafts, setDrafts] = useState<DraftRow[]>([]);
+  const [dirty, setDirty] = useState(false);
+  const [draftMsg, setDraftMsg] = useState("");
+  const [savingDraft, setSavingDraft] = useState(false);
+  const [preview, setPreview] = useState<Preview | null>(null);
+  const [backup, setBackup] = useState<Record<string, unknown> | null>(null);
+  const loadDrafts = () => fetch("/api/purchases/drafts").then((r) => (r.ok ? r.json() : [])).then(setDrafts).catch(() => {});
 
   const load = () => fetch("/api/purchases").then((r) => r.json()).then(setPurchases);
   const loadSuppliers = () => fetch("/api/suppliers").then((r) => r.json()).then(setSuppliers);
@@ -77,12 +100,26 @@ function PurchasesPageInner() {
     });
     loadSuppliers();
     load();
+    loadDrafts();
+    fetch("/api/settings").then((r) => r.json()).then((st) => {
+      const v = Number(st?.vatRate ?? 0);
+      if (v > 0) {
+        setDefaultVat(String(v));
+        setLines((prev) => prev.map((l) => (l.vatPercent === "" && !l.medicineId ? { ...l, vatPercent: String(v) } : l)));
+      }
+    }).catch(() => {});
+    // A purchase that was being typed when the browser closed (not yet saved as a draft).
+    try {
+      const raw = localStorage.getItem(FORM_BACKUP);
+      if (raw) setBackup(JSON.parse(raw));
+    } catch { /* storage unavailable: nothing to restore */ }
     const supplierId = searchParams.get("supplierId");
     if (supplierId) setSupplierId(supplierId);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   function updateLine(i: number, patch: Partial<Line>) {
+    setDirty(true);
     setLines((prev) => {
       const next = [...prev];
       next[i] = { ...next[i], ...patch };
@@ -150,6 +187,7 @@ function PurchasesPageInner() {
       sellingRate: String(sellingRate),
       mrp: "",
       vat: "0",
+      vatPercent: defaultVat,
       ccRate: "",
       expiryDate: exp.toISOString().slice(0, 10),
     };
@@ -161,14 +199,21 @@ function PurchasesPageInner() {
     }
   }
 
-  const subtotal = lines.reduce((s, l) => s + (Number(l.quantity) || 0) * (Number(l.purchaseRate) || 0), 0);
-  const vatTotal = lines.reduce((s, l) => s + (Number(l.vat) || 0), 0);
-  // Same arithmetic as the server (lib/purchase-service.ts), in paisa.
-  const subtotalP = Math.round(subtotal * 100);
+  // Same arithmetic as the server (lib/purchase-service.ts), in paisa: invoice discount
+  // spread over the lines, VAT % charged on each line AFTER its discount share.
+  const p2 = (v: string) => Math.round((Number(v) || 0) * 100);
+  const grossPs = lines.map((l) => (Number(l.quantity) || 0) * p2(l.purchaseRate));
+  const subtotalP = grossPs.reduce((a, b) => a + b, 0);
+  const subtotal = subtotalP / 100;
   const dv = Number(discountValue) || 0;
   const discountP = discountMode === "PERCENT" ? Math.round((subtotalP * dv) / 100) : Math.round(dv * 100);
   const discountError =
     dv < 0 ? "Discount cannot be negative" : discountMode === "PERCENT" && dv > 100 ? "Discount % cannot be more than 100" : discountP > subtotalP ? "Discount cannot be more than the subtotal" : "";
+  const discShares = allocate(discountError ? 0 : discountP, grossPs);
+  const netPs = grossPs.map((g, i) => g - discShares[i]);
+  const vatPs = lines.map((l, i) => (l.vatPercent !== "" ? Math.round((netPs[i] * (Number(l.vatPercent) || 0)) / 100) : p2(l.vat)));
+  const vatTotal = vatPs.reduce((a, b) => a + b, 0) / 100;
+  const landed = landedUnitCosts(netPs.map((n, i) => ({ netExVatP: n, units: (Number(lines[i].quantity) || 0) + (Number(lines[i].freeQuantity) || 0) })), p2(landedCharges));
   const discountTotal = discountError ? 0 : discountP / 100;
   const discountPctShown = subtotalP > 0 ? (discountP / subtotalP) * 100 : 0;
   const linesTotalP = subtotalP - (discountError ? 0 : discountP) + Math.round(vatTotal * 100);
@@ -217,89 +262,230 @@ function PurchasesPageInner() {
     reader.readAsDataURL(file);
   }
 
-  async function submit(e: React.FormEvent) {
-    e.preventDefault();
+  // ---- the request body (same for Finalize, Save Draft and Preview)
+  function buildBody(includeIncomplete: boolean) {
+    const items = includeIncomplete ? lines.filter((l) => l.medicineId || l.batchNumber || l.quantity) : lines.filter((l) => l.medicineId && l.batchNumber && l.quantity && l.expiryDate);
+    const paidNow = paymentType === "CASH" ? total : Number(paidAmount) || 0;
+    return {
+      supplierId: supplierId || undefined,
+      invoiceNo: invoiceNo || undefined,
+      purchaseDate,
+      paidAmount: paidNow,
+      paymentType,
+      paymentMethod: paidNow > 0 ? paymentMethod : undefined,
+      paymentReference: paidNow > 0 && paymentMethod !== "CASH" && paymentReference ? paymentReference : undefined,
+      paidDate: paidNow > 0 ? paidDate : undefined,
+      discountPercent: discountMode === "PERCENT" && dv > 0 ? dv : undefined,
+      discountAmount: discountMode === "AMOUNT" && dv > 0 ? dv : undefined,
+      roundOff,
+      landedCharges: landedCharges || undefined,
+      invoiceFileUrl: invoiceFileUrl || undefined,
+      invoiceFileName: invoiceFileName || undefined,
+      items: items.map((l) => ({
+        medicineId: l.medicineId,
+        batchNumber: l.batchNumber,
+        quantity: l.quantity,
+        freeQuantity: l.freeQuantity || 0,
+        purchaseRate: l.purchaseRate || 0,
+        sellingRate: l.sellingRate || l.purchaseRate || 0,
+        vat: l.vatPercent !== "" ? 0 : l.vat || 0,
+        vatPercent: l.vatPercent === "" ? undefined : l.vatPercent,
+        ccRate: l.ccRate === "" ? undefined : l.ccRate,
+        mrp: l.mrp === "" ? undefined : l.mrp,
+        expiryDate: l.expiryDate,
+      })),
+    };
+  }
+  /** Everything typed on the form, so a draft resumes exactly as it was left. */
+  function uiState() {
+    return { supplierId, invoiceNo, purchaseDate, paymentType, paidDate, discountMode, discountValue, roundOff, landedCharges, invoiceFileUrl, invoiceFileName, lines, paidAmount, paymentMethod, paymentReference };
+  }
+  function applyUi(u: any) {
+    if (!u || typeof u !== "object") return;
+    setSupplierId(u.supplierId ?? "");
+    setInvoiceNo(u.invoiceNo ?? "");
+    setPurchaseDate(u.purchaseDate || todayNepal());
+    setPaymentType(u.paymentType === "CREDIT" ? "CREDIT" : "CASH");
+    setPaidDate(u.paidDate || todayNepal());
+    setDiscountMode(u.discountMode === "AMOUNT" ? "AMOUNT" : "PERCENT");
+    setDiscountValue(u.discountValue ?? "");
+    setRoundOff(u.roundOff !== false);
+    setLandedCharges(u.landedCharges ?? "");
+    setInvoiceFileUrl(u.invoiceFileUrl ?? "");
+    setInvoiceFileName(u.invoiceFileName ?? "");
+    setLines(Array.isArray(u.lines) && u.lines.length ? u.lines.map((l: Partial<Line>) => ({ ...emptyLine(), ...l })) : [emptyLine(defaultVat)]);
+    setPaidAmount(u.paidAmount ?? "");
+    setPaymentMethod(u.paymentMethod ?? "CASH");
+    setPaymentReference(u.paymentReference ?? "");
+  }
+  const hasContent = lines.some((l) => l.medicineId || l.batchNumber || l.quantity) || !!invoiceNo || !!supplierId;
+
+  function resetForm() {
+    setIdempotencyKey(newKey());
+    setLines([emptyLine(defaultVat)]);
+    setPaidAmount("");
+    setPaymentReference("");
+    setInvoiceNo("");
+    setSupplierId("");
+    setPaymentType("CASH");
+    setPurchaseDate(todayNepal());
+    setPaidDate(todayNepal());
+    setDiscountValue("");
+    setLandedCharges("");
+    setInvoiceFileUrl("");
+    setInvoiceFileName("");
+    setDraftId(null);
+    setDraftVersion(0);
+    setDirty(false);
+    setPreview(null);
+    try { localStorage.removeItem(FORM_BACKUP); } catch { /* ignore */ }
+  }
+
+  // Keep a local copy of the form while typing (restored after a crash / closed tab).
+  useEffect(() => {
+    if (!dirty) return;
+    try { localStorage.setItem(FORM_BACKUP, JSON.stringify({ draftId, ui: uiState(), at: new Date().toISOString() })); } catch { /* full / unavailable */ }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [dirty, lines, supplierId, invoiceNo, purchaseDate, paymentType, paidDate, discountMode, discountValue, roundOff, landedCharges, paidAmount, paymentMethod, paymentReference, invoiceFileName]);
+  // Any other field change marks the form as changed.
+  useEffect(() => { setDirty(true); }, [supplierId, invoiceNo, purchaseDate, paymentType, discountMode, discountValue, roundOff, landedCharges, paidAmount, invoiceFileName]);
+
+  async function saveDraft(silent = false): Promise<{ id: number; version: number } | null> {
+    if (savingDraft) return null;
+    setSavingDraft(true);
+    if (!silent) setDraftMsg("");
+    const data = { ...buildBody(true), _ui: uiState() };
+    const r = draftId
+      ? await fetch(`/api/purchases/drafts/${draftId}`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ data, version: draftVersion }) })
+      : await fetch("/api/purchases/drafts", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ data }) });
+    const j = await r.json().catch(() => ({}));
+    setSavingDraft(false);
+    if (!r.ok) {
+      setDraftMsg(`Draft not saved: ${j.error ?? "please try again"}`);
+      return null;
+    }
+    setDraftId(j.id);
+    setDraftVersion(j.version);
+    setDirty(false);
+    setDraftMsg(`💾 Draft #${j.id} saved at ${new Date(j.updatedAt).toLocaleTimeString()}${silent ? " (autosave)" : ""}`);
+    try { localStorage.removeItem(FORM_BACKUP); } catch { /* ignore */ }
+    loadDrafts();
+    return { id: j.id, version: j.version };
+  }
+
+  // Autosave every 30 s while there are unsaved changes.
+  useEffect(() => {
+    if (!dirty || !hasContent) return;
+    const t = setTimeout(() => { saveDraft(true); }, 30_000);
+    return () => clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [dirty, hasContent, lines, supplierId, invoiceNo, discountValue, landedCharges, paidAmount]);
+
+  async function resumeDraft(id: number) {
+    if (dirty && hasContent && !window.confirm("Your current purchase has unsaved changes. Open the other draft anyway? (Save Draft first to keep them.)")) return;
+    const r = await fetch(`/api/purchases/drafts/${id}`);
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) { setDraftMsg(j.error ?? "Could not open the draft"); return; }
+    applyUi(j.data?._ui ?? {});
+    setDraftId(j.id);
+    setDraftVersion(j.version);
+    setIdempotencyKey(newKey());
+    setPreview(null);
+    setMsg("");
+    setTimeout(() => setDirty(false), 0);
+    setDraftMsg(`✏️ Editing draft #${j.id} (last saved ${new Date(j.updatedAt).toLocaleString()})`);
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  }
+
+  async function deleteDraftRow(id: number) {
+    const reason = window.prompt("Delete this draft? It will be removed from the list (kept in the audit log). Reason (optional):");
+    if (reason === null) return;
+    const r = await fetch(`/api/purchases/drafts/${id}`, { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ reason }) });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) { setDraftMsg(j.error ?? "Could not delete the draft"); return; }
+    if (id === draftId) resetForm();
+    setDraftMsg(`🗑️ Draft #${id} deleted`);
+    loadDrafts();
+  }
+
+  function newPurchase() {
+    if (dirty && hasContent && !window.confirm("Start a new purchase? Unsaved changes on this one will be lost (use Save Draft to keep them).")) return;
+    resetForm();
+    setMsg("");
+    setDraftMsg("");
+  }
+
+  function restoreBackup() {
+    if (!backup) return;
+    applyUi((backup as any).ui);
+    const id = Number((backup as any).draftId);
+    if (id > 0) {
+      fetch(`/api/purchases/drafts/${id}`).then((r) => (r.ok ? r.json() : null)).then((j) => {
+        if (j?.status === "DRAFT") { setDraftId(j.id); setDraftVersion(j.version); }
+      });
+    }
+    setBackup(null);
+    setDirty(true);
+    setDraftMsg("♻️ Unsaved purchase restored — Save Draft or Finalize when ready");
+  }
+
+  function clientChecks(): string {
+    const items = lines.filter((l) => l.medicineId && l.batchNumber && l.quantity && l.expiryDate);
+    if (!items.length) return "Add at least one complete line item (medicine, batch, quantity and expiry)";
+    if (paymentType === "CREDIT" && !supplierId) return "Select or add a vendor to record a credit purchase";
+    if (paymentType === "CREDIT" && (Number(paidAmount) || 0) > total) return "Amount paid now cannot be more than the net total";
+    if (discountError) return discountError;
+    return "";
+  }
+
+  async function showPreview() {
+    setMsg("");
+    const err = clientChecks();
+    if (err) { setMsg(err); return; }
+    const r = await fetch("/api/purchases/preview", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(buildBody(false)) });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) { setMsg(j.error ?? "Could not preview the invoice"); return; }
+    setPreview(j);
+  }
+
+  async function submit(e?: React.FormEvent) {
+    e?.preventDefault();
     if (saving) return;
     setMsg("");
     setLastReceipt(null);
-    const items = lines.filter((l) => l.medicineId && l.batchNumber && l.quantity && l.expiryDate);
-    if (!items.length) {
-      setMsg("Add at least one complete line item");
-      return;
-    }
-    if (paymentType === "CREDIT" && !supplierId) {
-      setMsg("Select or add a vendor to record a credit purchase");
-      return;
-    }
-    if (paymentType === "CREDIT" && (Number(paidAmount) || 0) > total) {
-      setMsg("Amount paid now cannot be more than the net total");
-      return;
-    }
-    if (discountError) {
-      setMsg(discountError);
-      return;
-    }
-    const paidNow = paymentType === "CASH" ? total : Number(paidAmount) || 0;
+    const err = clientChecks();
+    if (err) { setMsg(err); return; }
     setSaving(true);
-    const r = await fetch("/api/purchases", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        supplierId: supplierId || undefined,
-        invoiceNo: invoiceNo || undefined,
-        purchaseDate,
-        paidAmount: paidNow,
-        paymentType,
-        paymentMethod: paidNow > 0 ? paymentMethod : undefined,
-        paymentReference: paidNow > 0 && paymentMethod !== "CASH" && paymentReference ? paymentReference : undefined,
-        paidDate: paidNow > 0 ? paidDate : undefined,
-        discountPercent: discountMode === "PERCENT" && dv > 0 ? dv : undefined,
-        discountAmount: discountMode === "AMOUNT" && dv > 0 ? dv : undefined,
-        roundOff,
-        invoiceFileUrl: invoiceFileUrl || undefined,
-        invoiceFileName: invoiceFileName || undefined,
-        idempotencyKey,
-        items: items.map((l) => ({
-          medicineId: l.medicineId,
-          batchNumber: l.batchNumber,
-          quantity: l.quantity,
-          freeQuantity: l.freeQuantity || 0,
-          purchaseRate: l.purchaseRate || 0,
-          sellingRate: l.sellingRate || l.purchaseRate || 0,
-          vat: l.vat || 0,
-          ccRate: l.ccRate === "" ? undefined : l.ccRate,
-          mrp: l.mrp === "" ? undefined : l.mrp,
-          expiryDate: l.expiryDate,
-        })),
-      }),
-    });
+    let r: Response;
+    if (draftId) {
+      // Finalize the draft: save the latest form first, then record it exactly once.
+      const saved = dirty ? await saveDraft(true) : { id: draftId, version: draftVersion };
+      if (!saved) { setSaving(false); return; }
+      r = await fetch(`/api/purchases/drafts/${saved.id}/finalize`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ version: saved.version }) });
+    } else {
+      r = await fetch("/api/purchases", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...buildBody(false), idempotencyKey }) });
+    }
     const j = await r.json().catch(() => ({ error: "Purchase failed" }));
     setSaving(false);
     if (!r.ok) {
-      // The same key is kept, so retrying after a network error cannot record it twice.
+      // The same key / draft is kept, so retrying after a network error cannot record it twice.
       setMsg(j.error ?? "Purchase failed");
       return;
     }
+    setPreview(null);
     setMsg(
-      "✅ Purchase recorded and stock updated" +
+      (j.replayed ? "✅ This purchase was already finalized — nothing recorded twice" : "✅ Purchase finalized and stock updated") +
         (j.advanceApplied > 0 ? ` · supplier advance applied: Rs. ${j.advanceApplied.toFixed(2)}` : "") +
         (j.paidNowAppliedToOlderDues > 0 ? ` · Rs. ${j.paidNowAppliedToOlderDues.toFixed(2)} of the amount paid now settled older dues first (FIFO)` : "") +
         (j.paidNowKeptAsAdvance > 0 ? ` · Rs. ${j.paidNowKeptAsAdvance.toFixed(2)} kept as supplier advance` : "") +
         (j.supplierId ? ` · still due on this purchase: Rs. ${j.dueAmount.toFixed(2)}` : "")
     );
     if (j.upfrontPayment) setLastReceipt({ id: j.upfrontPayment.id, no: j.upfrontPayment.paymentNo ?? `#${j.upfrontPayment.id}` });
-    setIdempotencyKey(newKey());
-    setLines([emptyLine()]);
-    setPaidAmount("");
-    setPaymentReference("");
-    setInvoiceNo("");
-    setPaymentType("CASH");
-    setPaidDate(todayNepal());
-    setDiscountValue("");
-    setInvoiceFileUrl("");
-    setInvoiceFileName("");
+    resetForm();
+    setDraftMsg("");
     load();
     loadSuppliers();
+    loadDrafts();
     fetch("/api/medicines").then((r) => r.json()).then((m) => setMeds(m.map((x: any) => ({ id: x.id, name: x.name, sku: x.sku, genericName: x.genericName, strength: x.strength, batches: x.batches ?? [] }))));
   }
 
@@ -307,7 +493,22 @@ function PurchasesPageInner() {
     <section>
       <h1>Purchases (Stock In)</h1>
       <div className="panel">
-        <h2>Record a purchase</h2>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+          <h2 style={{ margin: 0 }}>{draftId ? `Purchase draft #${draftId}` : "Record a purchase"}</h2>
+          <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+            {draftId && <span className="badge warn" data-testid="draft-badge">Draft — stock not updated yet</span>}
+            {dirty && hasContent && <span className="muted" style={{ fontSize: 12 }}>unsaved changes</span>}
+            <button type="button" className="ghost" onClick={newPurchase} data-testid="new-purchase">＋ New Purchase</button>
+          </div>
+        </div>
+        {backup && !draftId && (
+          <p className="notice" data-testid="restore-backup">
+            An unsaved purchase from {new Date(String((backup as any).at ?? "")).toLocaleString()} was found on this computer.{" "}
+            <button type="button" onClick={restoreBackup}>Restore it</button>{" "}
+            <button type="button" className="ghost" onClick={() => { setBackup(null); try { localStorage.removeItem(FORM_BACKUP); } catch { /* ignore */ } }}>Discard</button>
+          </p>
+        )}
+        {draftMsg && <p className="muted" data-testid="draft-msg" style={{ margin: "6px 0" }}>{draftMsg}</p>}
         <form onSubmit={submit}>
           <div className="grid" style={{ gridTemplateColumns: "1fr 1fr 1fr 1.4fr 1fr" }}>
             <label>
@@ -413,7 +614,7 @@ function PurchasesPageInner() {
             <thead>
               <tr>
                 <th>Medicine</th><th>Batch # <span className="muted">(pick to auto-fill)</span></th><th>Qty</th><th>Free</th><th title="Rate for the free units (optional, information only)">CC rate <span className="muted">(free)</span></th><th>Buy rate</th><th>Sell rate</th><th title="Maximum retail price on the pack (optional)">MRP</th>
-                <th>VAT</th><th>Expiry</th><th style={{ textAlign: "right" }}>Amount</th>
+                <th title="VAT % charged on the line after discounts (leave empty for no VAT)">VAT %</th><th>Expiry</th><th style={{ textAlign: "right" }}>Amount</th>
               </tr>
             </thead>
             <tbody>
@@ -451,9 +652,17 @@ function PurchasesPageInner() {
                   <td>
                     <input className="qty" type="number" value={l.sellingRate} onChange={(e) => updateLine(i, { sellingRate: e.target.value })} aria-label="Selling rate" />
                     {l.mrp !== "" && l.sellingRate !== "" && Number(l.sellingRate) > Number(l.mrp) && <small style={{ color: "#b54708", display: "block" }} data-testid={`above-mrp-${i}`}>above MRP</small>}
+                    {l.sellingRate !== "" && landed[i] > 0 && (
+                      <small className="muted" style={{ display: "block", whiteSpace: "nowrap" }} title={`Landed cost per unit Rs. ${landed[i].toFixed(2)} (after discounts${p2(landedCharges) ? " and extra charges" : ""}, free units included, VAT excluded)`}>
+                        cost {landed[i].toFixed(2)} · margin {marginPercent(Number(l.sellingRate), landed[i]) ?? "–"}% · markup {markupPercent(Number(l.sellingRate), landed[i]) ?? "–"}%
+                      </small>
+                    )}
                   </td>
                   <td><input className="qty" type="number" min="0" step="0.01" placeholder="optional" value={l.mrp} onChange={(e) => updateLine(i, { mrp: e.target.value })} aria-label="MRP" /></td>
-                  <td><input className="qty" type="number" value={l.vat} onChange={(e) => updateLine(i, { vat: e.target.value })} /></td>
+                  <td>
+                    <input className="qty" type="number" min="0" max="100" step="0.01" placeholder="0" value={l.vatPercent} onChange={(e) => updateLine(i, { vatPercent: e.target.value })} aria-label="VAT percent" data-testid={`vat-pct-${i}`} />
+                    {vatPs[i] > 0 && <small className="muted" style={{ display: "block" }}>VAT {(vatPs[i] / 100).toFixed(2)}</small>}
+                  </td>
                   <td><input type="date" value={l.expiryDate} onChange={(e) => updateLine(i, { expiryDate: e.target.value })} /></td>
                   <td style={{ textAlign: "right", whiteSpace: "nowrap" }}>{((Number(l.quantity) || 0) * (Number(l.purchaseRate) || 0)).toFixed(2)}</td>
                 </tr>
@@ -469,6 +678,10 @@ function PurchasesPageInner() {
                 <option value="AMOUNT">Discount amount (Rs.)</option>
               </select>
               <input type="number" min="0" step="0.01" max={discountMode === "PERCENT" ? 100 : undefined} placeholder={discountMode === "PERCENT" ? "e.g. 2" : "e.g. 443.47"} value={discountValue} onChange={(e) => setDiscountValue(e.target.value)} style={{ width: 140 }} aria-label="Discount value" data-testid="discount-value" />
+              <label style={{ display: "inline-flex", gap: 6, alignItems: "center", fontWeight: 400 }} title="Freight, transport or other costs of this purchase that are NOT payable to this vendor. Used only for landed cost / margin, never added to the vendor's bill.">
+                Extra charges (landed cost only)
+                <input type="number" min="0" step="0.01" placeholder="0" value={landedCharges} onChange={(e) => setLandedCharges(e.target.value)} style={{ width: 110 }} aria-label="Extra charges" data-testid="landed-charges" />
+              </label>
               <label style={{ display: "inline-flex", gap: 6, alignItems: "center", fontWeight: 400 }}>
                 <input type="checkbox" checked={roundOff} onChange={(e) => setRoundOff(e.target.checked)} style={{ width: "auto" }} data-testid="round-off" /> Round net total to the nearest rupee
               </label>
@@ -478,7 +691,7 @@ function PurchasesPageInner() {
               <tbody>
                 <tr><td>Total</td><td style={{ textAlign: "right" }} data-testid="t-subtotal">{subtotal.toFixed(2)}</td></tr>
                 <tr><td>Less discount{discountTotal > 0 ? ` (${discountPctShown.toFixed(2)}%)` : ""}</td><td style={{ textAlign: "right" }} data-testid="t-discount">{discountTotal ? `-${discountTotal.toFixed(2)}` : "0.00"}</td></tr>
-                {vatTotal > 0 && <tr><td>VAT</td><td style={{ textAlign: "right" }}>{vatTotal.toFixed(2)}</td></tr>}
+                {vatTotal > 0 && <tr><td>VAT (on value after discount)</td><td style={{ textAlign: "right" }} data-testid="t-vat">{vatTotal.toFixed(2)}</td></tr>}
                 {roundOff && <tr><td>Rounding</td><td style={{ textAlign: "right" }} data-testid="t-rounding">{rounding.toFixed(2)}</td></tr>}
                 <tr><td><b>Net total</b></td><td style={{ textAlign: "right" }}><b data-testid="t-net">Rs. {total.toFixed(2)}</b></td></tr>
               </tbody>
@@ -490,8 +703,10 @@ function PurchasesPageInner() {
             {supplierId ? <span>Will add to Vendor due: <b>Rs. {due.toFixed(2)}</b></span> : <span>Select a vendor to track due</span>}
           </p>
           <div className="formActions">
-            <button type="button" className="ghost" onClick={() => setLines([...lines, emptyLine()])}>+ Add line</button>
-            <button type="submit" disabled={saving}>{saving ? "Saving…" : "Save Purchase"}</button>
+            <button type="button" className="ghost" onClick={() => { setLines([...lines, emptyLine(defaultVat)]); setDirty(true); }}>+ Add line</button>
+            <button type="button" className="ghost" onClick={() => saveDraft(false)} disabled={savingDraft || saving || !hasContent} data-testid="save-draft">{savingDraft ? "Saving draft…" : draftId ? "💾 Save Draft" : "💾 Save as Draft"}</button>
+            <button type="button" className="ghost" onClick={showPreview} disabled={saving} data-testid="preview-invoice">👁️ Preview Invoice</button>
+            <button type="submit" disabled={saving} data-testid="finalize-purchase">{saving ? "Finalizing…" : "✅ Finalize Purchase"}</button>
           </div>
           {msg && (
             <p className="notice">
@@ -500,6 +715,71 @@ function PurchasesPageInner() {
             </p>
           )}
         </form>
+      </div>
+      {preview && (
+        <div className="modalBackdrop" role="dialog" aria-modal="true" aria-label="Purchase invoice preview" data-testid="preview-modal" onClick={() => setPreview(null)}>
+          <div className="modal" style={{ maxWidth: 1000 }} onClick={(e) => e.stopPropagation()}>
+            <h2 style={{ marginTop: 0 }}>Preview — not saved yet</h2>
+            <p>
+              <b>Vendor:</b> {preview.supplier ?? "—"} · <b>Invoice:</b> {preview.invoiceNo ?? "—"} · <b>Payment:</b> {preview.paymentType === "CASH" ? "Cash (paid in full)" : `Credit, paid now Rs. ${preview.paidAmount.toFixed(2)}`}
+            </p>
+            {preview.warnings.length > 0 && <div className="notice error">{preview.warnings.map((w, i) => <div key={i}>⚠️ {w}</div>)}</div>}
+            <div style={{ overflowX: "auto" }}>
+              <table>
+                <thead><tr><th>Medicine</th><th>Batch</th><th>Qty</th><th>Free</th><th>Rate</th><th>Disc.</th><th>VAT</th><th>Amount</th><th>Sell</th><th>Cost/unit</th><th>Margin</th></tr></thead>
+                <tbody>
+                  {preview.lines.map((l, i) => (
+                    <tr key={i}>
+                      <td>{l.medicine}</td><td>{l.batchNumber}</td><td>{l.quantity}</td><td>{l.freeQuantity || ""}</td><td>{l.purchaseRate.toFixed(2)}</td>
+                      <td>{l.discount ? l.discount.toFixed(2) : ""}</td><td>{l.vat ? `${l.vat.toFixed(2)}${l.vatRate != null ? ` (${l.vatRate}%)` : ""}` : "—"}</td>
+                      <td>{l.amount.toFixed(2)}</td><td>{l.sellingRate.toFixed(2)}{l.mrp != null ? ` / MRP ${l.mrp.toFixed(2)}` : ""}</td><td>{l.landedUnitCost.toFixed(2)}</td><td>{l.margin != null ? `${l.margin}%` : "—"}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            <table style={{ maxWidth: 380, marginLeft: "auto" }}>
+              <tbody>
+                <tr><td>Subtotal</td><td style={{ textAlign: "right" }}>{preview.totals.subtotal.toFixed(2)}</td></tr>
+                <tr><td>Discount</td><td style={{ textAlign: "right" }}>-{preview.totals.discountAmount.toFixed(2)}</td></tr>
+                <tr><td>Taxable value</td><td style={{ textAlign: "right" }}>{preview.totals.taxableAmount.toFixed(2)}</td></tr>
+                <tr><td>VAT</td><td style={{ textAlign: "right" }}>{preview.totals.vatAmount.toFixed(2)}</td></tr>
+                {preview.totals.roundingAmount !== 0 && <tr><td>Rounding</td><td style={{ textAlign: "right" }}>{preview.totals.roundingAmount.toFixed(2)}</td></tr>}
+                <tr><td><b>Net total (payable to vendor)</b></td><td style={{ textAlign: "right" }}><b data-testid="preview-total">Rs. {preview.totals.totalAmount.toFixed(2)}</b></td></tr>
+                {preview.totals.landedCharges > 0 && <tr><td className="muted">Extra charges (cost only)</td><td className="muted" style={{ textAlign: "right" }}>{preview.totals.landedCharges.toFixed(2)}</td></tr>}
+              </tbody>
+            </table>
+            <div className="formActions">
+              <button type="button" className="ghost" onClick={() => setPreview(null)}>← Back to edit</button>
+              <button type="button" className="ghost" onClick={() => window.print()}>🖨️ Print preview</button>
+              <button type="button" onClick={() => submit()} disabled={saving} data-testid="preview-finalize">{saving ? "Finalizing…" : "✅ Finalize Purchase"}</button>
+            </div>
+          </div>
+        </div>
+      )}
+      <div className="panel" data-testid="drafts-panel">
+        <h2>Purchase drafts <span className="muted" style={{ fontWeight: 400, fontSize: 13 }}>(saved, not yet finalized — stock and vendor balances not changed)</span></h2>
+        {drafts.length === 0 ? (
+          <p className="muted">No open drafts.</p>
+        ) : (
+          <div style={{ overflowX: "auto" }}>
+            <table>
+              <thead><tr><th>Draft</th><th>Vendor</th><th>Invoice</th><th>Lines</th><th>Last saved</th><th>By</th><th></th></tr></thead>
+              <tbody>
+                {drafts.map((d) => (
+                  <tr key={d.id} style={d.id === draftId ? { background: "rgba(255, 200, 0, 0.12)" } : undefined}>
+                    <td>#{d.id}</td><td>{d.supplierName ?? "—"}</td><td>{d.invoiceNo ?? "—"}</td><td>{d.lines}</td>
+                    <td style={{ whiteSpace: "nowrap" }}>{new Date(d.updatedAt).toLocaleString()}</td><td>{d.updatedBy ?? d.createdBy ?? "—"}</td>
+                    <td style={{ whiteSpace: "nowrap" }}>
+                      <button type="button" className="ghost" onClick={() => resumeDraft(d.id)} data-testid={`resume-draft-${d.id}`}>{d.id === draftId ? "Editing" : "Resume / Edit"}</button>{" "}
+                      <button type="button" className="ghost" onClick={() => deleteDraftRow(d.id)} data-testid={`delete-draft-${d.id}`}>Delete</button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
       </div>
       <div className="panel">
         <h2>Recent purchases</h2>
