@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useState, Suspense } from "react";
+import { useEffect, useRef, useState, Suspense } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import DualDateInput from "@/components/DualDateInput";
@@ -8,7 +8,7 @@ import { allocate } from "@/lib/vat";
 import { landedUnitCosts, marginPercent, markupPercent } from "@/lib/pricing";
 
 type Batch = { id: number; batchNumber: string; purchaseRate?: number; sellingRate: number; mrp?: number | null; expiryDate: string; quantity: number };
-type Medicine = { id: number; name: string; sku: string; genericName?: string | null; strength?: string | null; batches: Batch[] };
+type Medicine = { id: number; name: string; sku: string; genericName?: string | null; strength?: string | null; vatExempt?: boolean; batches: Batch[] };
 type Supplier = { id: number; name: string; dueAmount: number; payable: number; advance: number };
 type Line = {
   medicineId: string; batchNumber: string; quantity: string; freeQuantity: string;
@@ -77,11 +77,15 @@ function PurchasesPageInner() {
   const [draftId, setDraftId] = useState<number | null>(null);
   const [draftVersion, setDraftVersion] = useState(0);
   const [drafts, setDrafts] = useState<DraftRow[]>([]);
-  const [dirty, setDirty] = useState(false);
+  // "Unsaved changes" = the form differs from the last saved / loaded copy (see savedSnap below).
+  const [savedSnap, setSavedSnap] = useState("");
   const [draftMsg, setDraftMsg] = useState("");
   const [savingDraft, setSavingDraft] = useState(false);
   const [preview, setPreview] = useState<Preview | null>(null);
   const [backup, setBackup] = useState<Record<string, unknown> | null>(null);
+  // Set when the form was just filled by the program (start, resume, reset, save): the next
+  // render's form becomes the new "saved" copy.
+  const pendingSnap = useRef(true);
   const loadDrafts = () => fetch("/api/purchases/drafts").then((r) => (r.ok ? r.json() : [])).then(setDrafts).catch(() => {});
 
   const load = () => fetch("/api/purchases").then((r) => r.json()).then(setPurchases);
@@ -89,7 +93,7 @@ function PurchasesPageInner() {
 
   useEffect(() => {
     fetch("/api/medicines").then((r) => r.json()).then((m) => {
-      const list: Medicine[] = m.map((x: any) => ({ id: x.id, name: x.name, sku: x.sku, genericName: x.genericName, strength: x.strength, batches: x.batches ?? [] }));
+      const list: Medicine[] = m.map((x: any) => ({ id: x.id, name: x.name, sku: x.sku, genericName: x.genericName, strength: x.strength, vatExempt: !!x.vatExempt, batches: x.batches ?? [] }));
       setMeds(list);
       const medicineId = searchParams.get("medicineId");
       if (medicineId && list.some((x: Medicine) => String(x.id) === medicineId)) {
@@ -105,7 +109,6 @@ function PurchasesPageInner() {
       const v = Number(st?.vatRate ?? 0);
       if (v > 0) {
         setDefaultVat(String(v));
-        setLines((prev) => prev.map((l) => (l.vatPercent === "" && !l.medicineId ? { ...l, vatPercent: String(v) } : l)));
       }
     }).catch(() => {});
     // A purchase that was being typed when the browser closed (not yet saved as a draft).
@@ -119,7 +122,6 @@ function PurchasesPageInner() {
   }, []);
 
   function updateLine(i: number, patch: Partial<Line>) {
-    setDirty(true);
     setLines((prev) => {
       const next = [...prev];
       next[i] = { ...next[i], ...patch };
@@ -140,6 +142,8 @@ function PurchasesPageInner() {
       purchaseRate: l.purchaseRate || (last?.purchaseRate != null ? String(last.purchaseRate) : ""),
       sellingRate: l.sellingRate || (last ? String(last.sellingRate) : ""),
       mrp: l.mrp || (last?.mrp != null ? String(last.mrp) : ""),
+      // VAT % follows the medicine: none for VAT-exempt items, the pharmacy rate otherwise (editable).
+      vatPercent: list.find((m) => String(m.id) === medicineId)?.vatExempt ? "" : defaultVat,
     });
   }
   function chooseBatch(i: number, batchNumber: string) {
@@ -187,7 +191,7 @@ function PurchasesPageInner() {
       sellingRate: String(sellingRate),
       mrp: "",
       vat: "0",
-      vatPercent: defaultVat,
+      vatPercent: med.vatExempt ? "" : defaultVat,
       ccRate: "",
       expiryDate: exp.toISOString().slice(0, 10),
     };
@@ -313,7 +317,7 @@ function PurchasesPageInner() {
     setLandedCharges(u.landedCharges ?? "");
     setInvoiceFileUrl(u.invoiceFileUrl ?? "");
     setInvoiceFileName(u.invoiceFileName ?? "");
-    setLines(Array.isArray(u.lines) && u.lines.length ? u.lines.map((l: Partial<Line>) => ({ ...emptyLine(), ...l })) : [emptyLine(defaultVat)]);
+    setLines(Array.isArray(u.lines) && u.lines.length ? u.lines.map((l: Partial<Line>) => ({ ...emptyLine(), ...l })) : [emptyLine()]);
     setPaidAmount(u.paidAmount ?? "");
     setPaymentMethod(u.paymentMethod ?? "CASH");
     setPaymentReference(u.paymentReference ?? "");
@@ -335,10 +339,20 @@ function PurchasesPageInner() {
     };
   }
   const hasContent = lines.some((l) => l.medicineId || l.batchNumber || l.quantity) || !!invoiceNo || !!supplierId;
+  // The attached file itself is large: compare its name only.
+  const snapNow = JSON.stringify({ ...uiState(), invoiceFileUrl: invoiceFileName });
+  const dirty = snapNow !== savedSnap;
+  useEffect(() => {
+    if (pendingSnap.current) {
+      pendingSnap.current = false;
+      setSavedSnap(snapNow);
+    }
+  });
 
   function resetForm() {
+    pendingSnap.current = true;
     setIdempotencyKey(newKey());
-    setLines([emptyLine(defaultVat)]);
+    setLines([emptyLine()]);
     setPaidAmount("");
     setPaymentReference("");
     setInvoiceNo("");
@@ -352,24 +366,22 @@ function PurchasesPageInner() {
     setInvoiceFileName("");
     setDraftId(null);
     setDraftVersion(0);
-    setDirty(false);
     setPreview(null);
     try { localStorage.removeItem(FORM_BACKUP); } catch { /* ignore */ }
   }
 
   // Keep a local copy of the form while typing (restored after a crash / closed tab).
   useEffect(() => {
-    if (!dirty) return;
+    if (!dirty || !hasContent) return;
     try { localStorage.setItem(FORM_BACKUP, JSON.stringify({ draftId, ui: uiState(), at: new Date().toISOString() })); } catch { /* full / unavailable */ }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [dirty, lines, supplierId, invoiceNo, purchaseDate, paymentType, paidDate, discountMode, discountValue, roundOff, landedCharges, paidAmount, paymentMethod, paymentReference, invoiceFileName]);
-  // Any other field change marks the form as changed.
-  useEffect(() => { setDirty(true); }, [supplierId, invoiceNo, purchaseDate, paymentType, discountMode, discountValue, roundOff, landedCharges, paidAmount, invoiceFileName]);
+  }, [snapNow, dirty, hasContent]);
 
   async function saveDraft(silent = false): Promise<{ id: number; version: number } | null> {
     if (savingDraft) return null;
     setSavingDraft(true);
     if (!silent) setDraftMsg("");
+    const snapAtSave = snapNow;
     const data = { ...buildBody(true), _ui: uiState() };
     const r = draftId
       ? await fetch(`/api/purchases/drafts/${draftId}`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ data, version: draftVersion }) })
@@ -382,7 +394,7 @@ function PurchasesPageInner() {
     }
     setDraftId(j.id);
     setDraftVersion(j.version);
-    setDirty(false);
+    setSavedSnap(snapAtSave);
     setDraftMsg(`💾 Draft #${j.id} saved at ${new Date(j.updatedAt).toLocaleTimeString()}${silent ? " (autosave)" : ""}`);
     try { localStorage.removeItem(FORM_BACKUP); } catch { /* ignore */ }
     loadDrafts();
@@ -395,20 +407,20 @@ function PurchasesPageInner() {
     const t = setTimeout(() => { saveDraft(true); }, 30_000);
     return () => clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [dirty, hasContent, lines, supplierId, invoiceNo, discountValue, landedCharges, paidAmount]);
+  }, [dirty, hasContent, snapNow]);
 
   async function resumeDraft(id: number) {
     if (dirty && hasContent && !window.confirm("Your current purchase has unsaved changes. Open the other draft anyway? (Save Draft first to keep them.)")) return;
     const r = await fetch(`/api/purchases/drafts/${id}`);
     const j = await r.json().catch(() => ({}));
     if (!r.ok) { setDraftMsg(j.error ?? "Could not open the draft"); return; }
+    pendingSnap.current = true;
     applyUi(j.data?._ui ?? uiFromBody(j.data ?? {}));
     setDraftId(j.id);
     setDraftVersion(j.version);
     setIdempotencyKey(newKey());
     setPreview(null);
     setMsg("");
-    setTimeout(() => setDirty(false), 0);
     setDraftMsg(`✏️ Editing draft #${j.id} (last saved ${new Date(j.updatedAt).toLocaleString()})`);
     window.scrollTo({ top: 0, behavior: "smooth" });
   }
@@ -441,7 +453,6 @@ function PurchasesPageInner() {
       });
     }
     setBackup(null);
-    setDirty(true);
     setDraftMsg("♻️ Unsaved purchase restored — Save Draft or Finalize when ready");
   }
 
@@ -502,7 +513,7 @@ function PurchasesPageInner() {
     load();
     loadSuppliers();
     loadDrafts();
-    fetch("/api/medicines").then((r) => r.json()).then((m) => setMeds(m.map((x: any) => ({ id: x.id, name: x.name, sku: x.sku, genericName: x.genericName, strength: x.strength, batches: x.batches ?? [] }))));
+    fetch("/api/medicines").then((r) => r.json()).then((m) => setMeds(m.map((x: any) => ({ id: x.id, name: x.name, sku: x.sku, genericName: x.genericName, strength: x.strength, vatExempt: !!x.vatExempt, batches: x.batches ?? [] }))));
   }
 
   return (
@@ -719,7 +730,7 @@ function PurchasesPageInner() {
             {supplierId ? <span>Will add to Vendor due: <b>Rs. {due.toFixed(2)}</b></span> : <span>Select a vendor to track due</span>}
           </p>
           <div className="formActions">
-            <button type="button" className="ghost" onClick={() => { setLines([...lines, emptyLine(defaultVat)]); setDirty(true); }}>+ Add line</button>
+            <button type="button" className="ghost" onClick={() => setLines([...lines, emptyLine()])}>+ Add line</button>
             <button type="button" className="ghost" onClick={() => saveDraft(false)} disabled={savingDraft || saving || !hasContent} data-testid="save-draft">{savingDraft ? "Saving draft…" : draftId ? "💾 Save Draft" : "💾 Save as Draft"}</button>
             <button type="button" className="ghost" onClick={showPreview} disabled={saving} data-testid="preview-invoice">👁️ Preview Invoice</button>
             <button type="submit" disabled={saving} data-testid="finalize-purchase">{saving ? "Finalizing…" : "✅ Finalize Purchase"}</button>
