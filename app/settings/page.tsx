@@ -12,6 +12,8 @@ type Profile = {
   vatRate?: number | string;
   vatPricingMode?: "EXCLUSIVE" | "INCLUSIVE";
   enforceMrpCeiling?: boolean;
+  unclassifiedVatRule?: "BLOCK" | "TAXABLE" | "EXEMPT";
+  unclassifiedMedicines?: number;
   allowExpiredSales?: boolean;
 };
 
@@ -70,6 +72,7 @@ export default function Settings() {
           vatRate: Number(s.vatRate ?? 0),
           vatPricingMode: s.vatPricingMode ?? "EXCLUSIVE",
           enforceMrpCeiling: s.enforceMrpCeiling !== false,
+          unclassifiedVatRule: s.unclassifiedVatRule ?? "BLOCK",
           allowExpiredSales: Boolean(s.allowExpiredSales),
         }),
       });
@@ -173,6 +176,20 @@ export default function Settings() {
           </select>
           <small className="muted" style={{ display: "block", fontWeight: 400 }}>
             Applies to new bills only — every bill keeps the VAT rate and method it was made with. Mark individual medicines as VAT-exempt on the Medicines page.
+          </small>
+        </label>
+        <label>
+          Medicines without a VAT classification
+          <select value={s.unclassifiedVatRule ?? "BLOCK"} onChange={(e) => set("unclassifiedVatRule", e.target.value as any)} data-testid="unclassified-rule">
+            <option value="BLOCK">Refuse to sell them on a VAT bill until they are classified (recommended)</option>
+            <option value="TAXABLE">Charge VAT on them (treat as VAT applicable)</option>
+            <option value="EXEMPT">Charge no VAT on them (treat as VAT exempt)</option>
+          </select>
+          <small className="muted" style={{ display: "block", fontWeight: 400 }}>
+            {typeof s.unclassifiedMedicines === "number" && s.unclassifiedMedicines > 0
+              ? <>⚠️ {s.unclassifiedMedicines} medicine(s) are not classified yet — <a href="/medicines?vat=unclassified">classify them on the Medicines page</a>.</>
+              : "All active medicines have a VAT classification."}{" "}
+            Bills without VAT are never blocked. Each bill records the VAT class it was sold with.
           </small>
         </label>
         <label>

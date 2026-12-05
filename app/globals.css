@@ -74,6 +74,18 @@ nav a{display:flex;align-items:center}
 .invoiceTotals p{margin:4px 0;font-size:14px}
 .invoiceTotals h2{margin:8px 0;font-size:20px}
 .invoiceFooter{text-align:center;color:#98a2b3;font-size:13px;margin-top:24px;border-top:1px dashed #e5e9f0;padding-top:12px}
+/* RC3.1 itemised VAT bill */
+.invoiceLinesWrap{overflow-x:auto}
+.invoiceLines{font-size:12px;width:100%}
+.invoiceLines th,.invoiceLines td{padding:6px 4px}
+.invoiceLines th{font-size:11px;white-space:nowrap}
+.invoiceLines .num,.invoiceVatSummary .num{text-align:right;white-space:nowrap}
+.invoiceSub{display:block;color:#667085;font-size:10.5px}
+.invoiceVatSummary{margin:14px 0 0 auto;max-width:360px;font-size:13px}
+.invoiceVatSummary caption{text-align:left;font-weight:700;font-size:13px;padding:4px 0;border-bottom:1px solid #10233f}
+.invoiceVatSummary td{padding:4px 6px}
+.invoiceVatSummary tr.grand td{border-top:2px solid #10233f;font-size:15px}
+.invoiceNote{font-size:12px;color:#475467;text-align:right;margin:6px 0 0}
 .appFooter{text-align:center;color:#98a2b3;font-size:12px;padding:16px 12px;margin-top:auto}
 .dashboardBrand{display:flex;align-items:center;gap:16px;margin-bottom:18px}
 .dashboardBrand img{width:64px;height:64px;object-fit:contain;border-radius:12px;background:white;border:1px solid #e5e9f0;padding:4px}
@@ -87,6 +99,7 @@ nav a{display:flex;align-items:center}
   body{background:white}
   section{padding:0}
   .invoice{border:none;box-shadow:none;padding:0}
+  .invoiceLinesWrap{overflow:visible}
 }
 
 /* ---- Language switcher ---- */

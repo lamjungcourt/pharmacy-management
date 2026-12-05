@@ -11,25 +11,36 @@
 //    proportion to the returned line value.
 import type { Prisma, PrismaClient } from "@prisma/client";
 import { fromPaisa, toPaisa } from "./money";
+import { noVatValueOf } from "./vat";
 
 type Client = PrismaClient | Prisma.TransactionClient;
 
 export async function vatSummary(db: Client, from: Date, to: Date) {
   const sales = await db.sale.findMany({ where: { cancelled: false, saleDate: { gte: from, lte: to } }, include: { items: true } });
-  const returns = await db.return.findMany({ where: { returnDate: { gte: from, lte: to }, sale: { cancelled: false } }, include: { sale: { select: { tax: true, total: true } } } });
+  const returns = await db.return.findMany({ where: { returnDate: { gte: from, lte: to }, sale: { cancelled: false } }, include: { sale: { select: { tax: true, total: true, invoiceNo: true } }, items: { select: { vatAmount: true, amount: true } } }, orderBy: [{ returnDate: "asc" }, { id: "asc" }] });
   const purchases = await db.purchase.findMany({ where: { status: { not: "CANCELLED" }, purchaseDate: { gte: from, lte: to } }, include: { items: true } });
   const pReturns = await db.purchaseReturn.findMany({ where: { returnDate: { gte: from, lte: to }, purchase: { status: { not: "CANCELLED" } } }, include: { items: { include: { purchaseItem: { select: { vat: true, amount: true } } } } } });
 
-  let salesTaxableP = 0, salesNonTaxableP = 0, salesVatP = 0, salesTotalP = 0;
+  let salesTaxableP = 0, salesNonTaxableP = 0, salesExemptP = 0, salesNoVatP = 0, salesVatP = 0, salesTotalP = 0;
+  // RC3.1: one row per bill, so the summary can be traced back to individual invoices.
+  const invoices: { saleId: number; invoiceNo: string; date: string; vatRate: number | null; taxable: number; exempt: number; noVat: number; vat: number; total: number }[] = [];
   const mismatches: { kind: string; id: number; ref: string; detail: string }[] = [];
   const byRate = new Map<string, { rate: number | null; bills: number; taxableP: number; vatP: number }>();
   for (const s of sales) {
     const vatP = toPaisa(s.tax);
     const netP = toPaisa(s.subtotal) - toPaisa(s.discount);
     const taxableP = s.taxableAmount != null ? toPaisa(s.taxableAmount) : vatP > 0 ? netP : 0;
-    const nonTaxP = s.exemptAmount != null ? toPaisa(s.exemptAmount) : vatP > 0 ? 0 : netP;
+    // RC3.1: exempt medicines vs. VAT-applicable medicines sold without VAT. Bills from before
+    // RC3 cannot be split: their whole non-VAT value is reported as "without VAT".
+    const nv = noVatValueOf(s);
+    const exP = nv == null ? 0 : toPaisa(s.exemptAmount ?? 0);
+    const noVP = nv == null ? (vatP > 0 ? 0 : netP) : toPaisa(nv);
+    const nonTaxP = exP + noVP;
     salesTaxableP += taxableP;
     salesNonTaxableP += nonTaxP;
+    salesExemptP += exP;
+    salesNoVatP += noVP;
+    invoices.push({ saleId: s.id, invoiceNo: s.invoiceNo, date: s.saleDate.toISOString(), vatRate: s.vatRate, taxable: fromPaisa(taxableP), exempt: fromPaisa(exP), noVat: fromPaisa(noVP), vat: fromPaisa(vatP), total: fromPaisa(toPaisa(s.total)) });
     salesVatP += vatP;
     salesTotalP += toPaisa(s.total);
     const k = s.vatRate == null ? "pre-RC3" : String(s.vatRate);
@@ -46,16 +57,29 @@ export async function vatSummary(db: Client, from: Date, to: Date) {
       if (itemsGrossP !== toPaisa(s.subtotal)) mismatches.push({ kind: "SALE", id: s.id, ref: s.invoiceNo, detail: `lines ${fromPaisa(itemsGrossP)} ≠ subtotal ${s.subtotal}` });
       if (itemsDiscP !== toPaisa(s.discount)) mismatches.push({ kind: "SALE", id: s.id, ref: s.invoiceNo, detail: `line discounts ${fromPaisa(itemsDiscP)} ≠ bill discount ${s.discount}` });
       if (expectTotalP !== toPaisa(s.total)) mismatches.push({ kind: "SALE", id: s.id, ref: s.invoiceNo, detail: `subtotal − discount${s.vatMode === "INCLUSIVE" ? "" : " + VAT"} = ${fromPaisa(expectTotalP)} ≠ total ${s.total}` });
-      if (taxableP + nonTaxP !== (s.vatMode === "INCLUSIVE" ? netP - vatP : netP)) mismatches.push({ kind: "SALE", id: s.id, ref: s.invoiceNo, detail: "taxable + exempt does not equal the net value" });
+      // Independent of the stored taxable / exempt fields: rebuilt from the invoice lines.
+      const lineNet = (i: (typeof s.items)[number]) => toPaisa(i.amount) - toPaisa(i.discount);
+      const exemptFromLinesP = s.items.filter((i) => i.vatExempt === true).reduce((t, i) => t + lineNet(i), 0);
+      const taxableFromLinesP = s.vatRate > 0 ? s.items.filter((i) => i.vatExempt !== true).reduce((t, i) => t + lineNet(i), 0) - (s.vatMode === "INCLUSIVE" ? vatP : 0) : 0;
+      if (exemptFromLinesP !== toPaisa(s.exemptAmount ?? 0)) mismatches.push({ kind: "SALE", id: s.id, ref: s.invoiceNo, detail: `exempt lines ${fromPaisa(exemptFromLinesP)} ≠ stored exempt ${s.exemptAmount}` });
+      if (taxableFromLinesP !== taxableP) mismatches.push({ kind: "SALE", id: s.id, ref: s.invoiceNo, detail: `taxable lines ${fromPaisa(taxableFromLinesP)} ≠ stored taxable ${s.taxableAmount}` });
+      if (s.items.some((i) => i.vatExempt === true && toPaisa(i.vatAmount ?? 0) !== 0)) mismatches.push({ kind: "SALE", id: s.id, ref: s.invoiceNo, detail: "VAT charged on an exempt medicine" });
     }
   }
 
   let returnsValueP = 0, returnsVatP = 0;
+  const returnRows: { returnId: number; returnNo: string | null; invoiceNo: string; date: string; value: number; vat: number }[] = [];
   for (const r of returns) {
     const valueP = toPaisa(r.totalAmount);
     const vatP = r.vatAmount != null ? toPaisa(r.vatAmount) : toPaisa(r.sale.total) > 0 ? Math.round((valueP * toPaisa(r.sale.tax)) / toPaisa(r.sale.total)) : 0;
     returnsValueP += valueP;
     returnsVatP += vatP;
+    // RC3.1: per-medicine return VAT must add up to the return's VAT.
+    if (r.items.every((i) => i.vatAmount != null)) {
+      const linesVatP = r.items.reduce((t, i) => t + toPaisa(i.vatAmount ?? 0), 0);
+      if (linesVatP !== vatP) mismatches.push({ kind: "RETURN", id: r.id, ref: r.returnNo ?? `#${r.id}`, detail: `medicine VAT ${fromPaisa(linesVatP)} ≠ return VAT ${fromPaisa(vatP)}` });
+    }
+    returnRows.push({ returnId: r.id, returnNo: r.returnNo, invoiceNo: r.sale.invoiceNo, date: r.returnDate.toISOString(), value: fromPaisa(valueP), vat: fromPaisa(vatP) });
   }
 
   let purchTaxableP = 0, purchNonTaxP = 0, purchVatP = 0;
@@ -89,11 +113,14 @@ export async function vatSummary(db: Client, from: Date, to: Date) {
       bills: sales.length,
       taxableValue: fromPaisa(salesTaxableP),
       nonTaxableValue: fromPaisa(salesNonTaxableP),
+      exemptValue: fromPaisa(salesExemptP),
+      noVatValue: fromPaisa(salesNoVatP),
       vat: fromPaisa(salesVatP),
       total: fromPaisa(salesTotalP),
       byRate: [...byRate.values()].map((r) => ({ rate: r.rate, bills: r.bills, taxableValue: fromPaisa(r.taxableP), vat: fromPaisa(r.vatP) })),
     },
-    salesReturns: { count: returns.length, value: fromPaisa(returnsValueP), vat: fromPaisa(returnsVatP) },
+    salesReturns: { count: returns.length, value: fromPaisa(returnsValueP), vat: fromPaisa(returnsVatP), returns: returnRows },
+    invoices,
     outputVat: fromPaisa(netOutputP),
     purchases: { count: purchases.length, taxableValue: fromPaisa(purchTaxableP), nonTaxableValue: fromPaisa(purchNonTaxP), vat: fromPaisa(purchVatP) },
     purchaseReturns: { count: pReturns.length, value: fromPaisa(pReturnValueP), vat: fromPaisa(pReturnVatP) },

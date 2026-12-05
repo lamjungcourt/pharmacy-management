@@ -62,7 +62,8 @@ export async function editSale(tx: Tx, actor: Actor, saleId: number, input: Edit
     if (row && toPaisa(row.paidLater) > 0) throw httpError(409, "Customer payments have been applied to this invoice — it can no longer be edited");
   }
 
-  const settings = await tx.pharmacy.findUniqueOrThrow({ where: { id: pharmacyId }, select: { allowExpiredSales: true, enforceMrpCeiling: true } });
+  const pharm = await tx.pharmacy.findUniqueOrThrow({ where: { id: pharmacyId }, select: { allowExpiredSales: true, enforceMrpCeiling: true, unclassifiedVatRule: true } });
+  const settings = { ...pharm, vatApplies: sale.vatRate > 0 };
   const keepRates = new Map(sale.items.map((it) => [it.batchId, { sellingRate: it.sellingRate, purchaseRate: it.purchaseRate, vatExempt: it.vatExempt }]));
   // Price first with the old quantities counted as available (nothing moves until every check passed).
   const availableExtra = new Map<number, number>();

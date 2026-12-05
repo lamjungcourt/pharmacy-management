@@ -50,14 +50,18 @@ export default function MedicineDetail({ params }: { params: Promise<{ id: strin
     setMsg(r.ok ? `✅ Price of batch ${b.batchNumber} updated — earlier bills keep their own prices` : j.error ?? "Could not change the price");
     if (r.ok) load();
   }
-  async function toggleVatExempt() {
-    const next = !medicine.vatExempt;
-    if (!window.confirm(next ? "Mark this medicine as VAT-exempt? New bills will charge no VAT on it." : "Charge VAT on this medicine again? Applies to new bills only.")) return;
-    const r = await fetch(`/api/medicines/${medicine.id}`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: medicine.name, vatExempt: next }) });
+  async function setVatClass(value: string) {
+    const next = value === "EXEMPT" ? true : value === "APPLICABLE" ? false : null;
+    if (next === medicine.vatExempt) return;
+    const label = next === true ? "VAT exempt" : next === false ? "VAT applicable" : "not classified";
+    const reason = window.prompt(`Mark ${medicine.name} as ${label}? Only new bills are affected — earlier bills keep their VAT.\nReason (required):`, "");
+    if (!reason || reason.trim().length < 3) return;
+    const r = await fetch(`/api/medicines/${medicine.id}`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: medicine.name, vatExempt: next, vatReason: reason }) });
     const j = await r.json().catch(() => ({}));
-    setMsg(r.ok ? (next ? "✅ Now VAT-exempt (new bills only)" : "✅ VAT applies again (new bills only)") : j.error ?? "Could not change the VAT status");
+    setMsg(r.ok ? `✅ Now ${label} (new bills only)` : j.error ?? "Could not change the VAT classification");
     if (r.ok) load();
   }
+
 
   return (
     <section>
@@ -78,7 +82,17 @@ export default function MedicineDetail({ params }: { params: Promise<{ id: strin
           <p><b>Unit:</b> {medicine.unit}</p>
           <p><b>Min stock / Reorder level:</b> {medicine.minStock} / {medicine.reorderLevel}</p>
           <p><b>Current total stock:</b> {totalStock}</p>
-          <p data-testid="vat-status"><b>VAT:</b> {medicine.vatExempt ? "Exempt" : "Taxable"}{isPharmacyAdmin && <> <button type="button" className="ghost" style={{ padding: "2px 8px", fontSize: 12 }} onClick={toggleVatExempt}>Change</button></>}</p>
+          <p data-testid="vat-status">
+            <b>VAT classification:</b>{" "}
+            {medicine.vatExempt === true ? "VAT exempt (no VAT on sales)" : medicine.vatExempt === false ? "VAT applicable (VAT charged on sales)" : <span className="badge warn">⚠️ Not classified</span>}
+            {isPharmacyAdmin && (
+              <select value={medicine.vatExempt === true ? "EXEMPT" : medicine.vatExempt === false ? "APPLICABLE" : ""} onChange={(e) => setVatClass(e.target.value)} style={{ width: "auto", marginLeft: 8 }} aria-label="Change VAT classification" data-testid="vat-class-edit">
+                <option value="">Not classified</option>
+                <option value="APPLICABLE">VAT applicable</option>
+                <option value="EXEMPT">VAT exempt</option>
+              </select>
+            )}
+          </p>
           {isAdmin && <p><b>Average cost (stock on hand):</b> {avgCost != null ? `Rs. ${avgCost.toFixed(2)}` : "—"}</p>}
         </div>
         {msg && <p className="notice">{msg}</p>}

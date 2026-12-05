@@ -1,5 +1,6 @@
 "use client";
 import { useEffect, useState, use } from "react";
+import { buildInvoiceView } from "@/lib/invoice-view";
 
 type SaleItem = {
   id: number;
@@ -91,9 +92,7 @@ export default function PrintInvoice({ params }: { params: Promise<{ id: string 
   if (!sale || !settings) return <section><p>Loading invoice…</p></section>;
   // RC3 bills carry their own VAT snapshot (rate / mode / taxable / exempt at the time of
   // sale) — the bill always prints what was charged, never today's settings.
-  const snap = sale.vatRate != null;
-  const hasVat = sale.tax > 0;
-  const anyExempt = snap && sale.items.some((it) => it.vatExempt);
+  const view = buildInvoiceView(sale);
 
   return (
     <section className="invoiceWrap">
@@ -121,47 +120,94 @@ export default function PrintInvoice({ params }: { params: Promise<{ id: string 
             {sale.customer && <p><b>Customer:</b> {sale.customer.name}{sale.customer.phone ? ` (${sale.customer.phone})` : ""}</p>}
           </div>
         </header>
-        <table>
-          <thead>
-            <tr>
-              <th>Medicine</th>
-              <th>Batch</th>
-              <th>Expiry</th>
-              <th>Qty</th>
-              <th>Rate</th>
-              <th>Amount</th>
-              {snap && hasVat && <th>VAT</th>}
-            </tr>
-          </thead>
-          <tbody>
-            {sale.items.map((it) => (
-              <tr key={it.id}>
-                <td>{it.medicine.name}</td>
-                <td>{it.batch.batchNumber}</td>
-                <td>{new Date(it.batch.expiryDate).toLocaleDateString()}</td>
-                <td>{it.quantity}</td>
-                <td>{it.sellingRate.toFixed(2)}</td>
-                <td>{it.amount.toFixed(2)}</td>
-                {snap && hasVat && <td style={{ whiteSpace: "nowrap" }}>{it.vatExempt ? <span title="VAT-exempt item">*</span> : (it.vatAmount ?? 0).toFixed(2)}</td>}
-              </tr>
-            ))}
-          </tbody>
-        </table>
-        <div className="invoiceTotals">
-          <p>Subtotal: Rs. {sale.subtotal.toFixed(2)}</p>
-          <p>Discount: Rs. {sale.discount.toFixed(2)}</p>
-          {snap && hasVat ? (
-            <div className="invoiceVat" data-testid="invoice-vat">
-              <p>Taxable amount{sale.vatMode === "INCLUSIVE" ? " (excl. VAT)" : ""}: Rs. {(sale.taxableAmount ?? 0).toFixed(2)}</p>
-              {anyExempt && <p>VAT-exempt amount (*): Rs. {(sale.exemptAmount ?? 0).toFixed(2)}</p>}
-              <p>VAT @ {sale.vatRate}%: Rs. {sale.tax.toFixed(2)}</p>
-              {sale.vatMode === "INCLUSIVE" && <p className="muted">Prices include VAT</p>}
+        {!view.hasVatDetail ? (
+          <>
+            {/* Bill recorded before RC3: printed exactly as it was. */}
+            <table>
+              <thead>
+                <tr><th>Medicine</th><th>Batch</th><th>Expiry</th><th>Qty</th><th>Rate</th><th>Amount</th></tr>
+              </thead>
+              <tbody>
+                {sale.items.map((it) => (
+                  <tr key={it.id}>
+                    <td>{it.medicine.name}</td>
+                    <td>{it.batch.batchNumber}</td>
+                    <td>{new Date(it.batch.expiryDate).toLocaleDateString()}</td>
+                    <td>{it.quantity}</td>
+                    <td>{it.sellingRate.toFixed(2)}</td>
+                    <td>{it.amount.toFixed(2)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            <div className="invoiceTotals">
+              <p>Subtotal: Rs. {sale.subtotal.toFixed(2)}</p>
+              <p>Discount: Rs. {sale.discount.toFixed(2)}</p>
+              {sale.tax > 0 ? <p>VAT: Rs. {sale.tax.toFixed(2)}</p> : <p>VAT: not applied</p>}
+              <h2>Total: Rs. {sale.total.toFixed(2)}</h2>
+              <p>Paid ({sale.paymentMethod}): Rs. {sale.paid.toFixed(2)}</p>
+              <p>Change: Rs. {sale.change.toFixed(2)}</p>
             </div>
-          ) : hasVat ? <p>VAT: Rs. {sale.tax.toFixed(2)}</p> : <p>VAT: not applied</p>}
-          <h2>Total: Rs. {sale.total.toFixed(2)}</h2>
-          <p>Paid ({sale.paymentMethod}): Rs. {sale.paid.toFixed(2)}</p>
-          <p>Change: Rs. {sale.change.toFixed(2)}</p>
-        </div>
+          </>
+        ) : (
+          <>
+            <div className="invoiceLinesWrap">
+            <table className="invoiceLines" data-testid="invoice-lines">
+              <thead>
+                <tr>
+                  <th>#</th>
+                  <th>Medicine</th>
+                  <th className="num">Qty</th>
+                  <th className="num">Unit price</th>
+                  <th className="num">Discount</th>
+                  <th>VAT class</th>
+                  <th className="num">Taxable</th>
+                  <th className="num">VAT</th>
+                  <th className="num">Amount</th>
+                </tr>
+              </thead>
+              <tbody>
+                {view.lines.map((l, i) => (
+                  <tr key={sale.items[i].id} data-testid={`invoice-line-${l.no}`}>
+                    <td>{l.no}</td>
+                    <td>
+                      {l.name}
+                      {l.batch && <small className="invoiceSub">Batch {l.batch}{l.expiry ? ` · Exp ${new Date(l.expiry).toLocaleDateString()}` : ""}</small>}
+                    </td>
+                    <td className="num">{l.quantity}</td>
+                    <td className="num">{l.unitPrice.toFixed(2)}</td>
+                    <td className="num">{l.discount ? l.discount.toFixed(2) : "—"}</td>
+                    <td>{l.vatClass === "EXEMPT" ? "VAT exempt" : l.vatClass === "APPLICABLE" ? `VAT ${view.vatRate}%` : "No VAT"}</td>
+                    <td className="num">{l.taxable != null ? l.taxable.toFixed(2) : "—"}</td>
+                    <td className="num">{l.vat != null ? l.vat.toFixed(2) : "—"}</td>
+                    <td className="num">{l.total.toFixed(2)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            </div>
+            <table className="invoiceVatSummary" data-testid="invoice-vat">
+              <caption>VAT summary</caption>
+              <tbody>
+                <tr><td>Subtotal (before discount)</td><td className="num">Rs. {view.summary.subtotal.toFixed(2)}</td></tr>
+                <tr><td>Discount</td><td className="num">{view.summary.discount ? `- Rs. ${view.summary.discount.toFixed(2)}` : "Rs. 0.00"}</td></tr>
+                {view.vatCharged && <tr data-testid="sum-taxable"><td>Taxable amount{view.pricesIncludeVat ? " (excl. VAT)" : ""}</td><td className="num">Rs. {view.summary.taxable.toFixed(2)}</td></tr>}
+                {view.vatCharged && <tr data-testid="sum-vat-rate"><td>VAT @ {view.summary.vatRate}% on taxable amount</td><td className="num">Rs. {view.summary.totalVat.toFixed(2)}</td></tr>}
+                <tr data-testid="sum-exempt"><td>VAT-exempt amount (no VAT)</td><td className="num">Rs. {view.summary.exempt.toFixed(2)}</td></tr>
+                {view.summary.noVat > 0 && <tr data-testid="sum-novat"><td>Sold without VAT (VAT not charged on this bill)</td><td className="num">Rs. {view.summary.noVat.toFixed(2)}</td></tr>}
+                <tr data-testid="sum-total-vat"><td><b>Total VAT</b>{view.pricesIncludeVat ? " (included in prices)" : ""}</td><td className="num"><b>Rs. {view.summary.totalVat.toFixed(2)}</b></td></tr>
+                <tr className="grand" data-testid="sum-grand"><td><b>Grand total payable</b></td><td className="num"><b>Rs. {view.summary.grandTotal.toFixed(2)}</b></td></tr>
+                <tr><td>Paid ({sale.paymentMethod})</td><td className="num">Rs. {view.summary.paid.toFixed(2)}</td></tr>
+                <tr><td>Change</td><td className="num">Rs. {view.summary.change.toFixed(2)}</td></tr>
+              </tbody>
+            </table>
+            {!view.vatCharged && <p className="invoiceNote">VAT was not charged on this bill.</p>}
+            {view.pricesIncludeVat && <p className="invoiceNote">Prices include VAT.</p>}
+            {!view.check.ok && (
+              <p className="notice error noprint" data-testid="invoice-check">⚠️ This bill does not add up ({view.check.problems.join("; ")}). Please tell the Pharmacy Admin.</p>
+            )}
+          </>
+        )}
         {qr && (
           <div className="invoiceQr" data-testid="invoice-qr" style={{ textAlign: "center", margin: "14px 0 4px" }}>
             <img src={qr} alt="Payment QR code" onLoad={() => setQrReady(true)} onError={() => setQrReady(true)} style={{ width: 140, height: 140, objectFit: "contain" }} />

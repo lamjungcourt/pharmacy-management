@@ -14,7 +14,7 @@
 //    bill total is NOT increased.
 //  * Rate comes from the pharmacy's settings at the time of the sale and is stored on the
 //    sale (Sale.vatRate / vatMode), so later setting changes never alter an old bill.
-import { fromPaisa } from "./paisa";
+import { fromPaisa, toPaisa } from "./paisa";
 
 export type VatMode = "EXCLUSIVE" | "INCLUSIVE";
 
@@ -33,7 +33,8 @@ export type VatBill = {
   subtotalP: number;
   discountP: number;
   taxableP: number; // taxable value EXCLUDING VAT
-  exemptP: number; // value of exempt lines (after discount)
+  exemptP: number; // value of VAT-EXEMPT medicines (after discount)
+  noVatP: number; // value of VAT-applicable medicines sold WITHOUT VAT (bill with VAT switched off / rate 0)
   vatP: number;
   totalP: number;
   vatRate: number; // rate actually applied (0 when VAT off)
@@ -74,7 +75,10 @@ export function computeSaleVat(lines: VatLineIn[], opts: { discountP: number; va
   const net = gross.map((g, i) => g - disc[i]);
   const taxableIdx = lines.map((l, i) => (!l.vatExempt && rate > 0 ? i : -1)).filter((i) => i >= 0);
   const taxableNetP = taxableIdx.reduce((s, i) => s + net[i], 0);
-  const exemptP = net.reduce((s, n, i) => s + (taxableIdx.includes(i) ? 0 : n), 0);
+  // RC3.1: exempt = exempt medicines only; applicable medicines on a bill without VAT are
+  // "no VAT charged", not "exempt".
+  const exemptP = net.reduce((s, n, i) => s + (lines[i].vatExempt ? n : 0), 0);
+  const noVatP = net.reduce((s, n, i) => s + (!lines[i].vatExempt && !taxableIdx.includes(i) ? n : 0), 0);
 
   let vatP = 0;
   let taxableP = 0;
@@ -98,7 +102,7 @@ export function computeSaleVat(lines: VatLineIn[], opts: { discountP: number; va
     totalP: opts.mode === "INCLUSIVE" ? net[i] : net[i] + lineVat[i],
   }));
   const totalP = opts.mode === "INCLUSIVE" ? subtotalP - opts.discountP : subtotalP - opts.discountP + vatP;
-  return { lines: out, subtotalP, discountP: opts.discountP, taxableP, exemptP, vatP, totalP, vatRate: rate, mode: opts.mode };
+  return { lines: out, subtotalP, discountP: opts.discountP, taxableP, exemptP, noVatP, vatP, totalP, vatRate: rate, mode: opts.mode };
 }
 
 /**
@@ -125,4 +129,12 @@ export function saleVatFields(bill: VatBill) {
     taxableAmount: fromPaisa(bill.taxableP),
     exemptAmount: fromPaisa(bill.exemptP),
   };
+}
+
+/** RC3.1: value of applicable medicines sold without VAT on a stored bill (not a stored column). */
+export function noVatValueOf(sale: { vatRate: number | null; vatMode: VatMode | null; subtotal: number; discount: number; tax: number; taxableAmount: number | null; exemptAmount: number | null }) {
+  if (sale.vatRate == null) return null;
+  const netP = toPaisa(sale.subtotal) - toPaisa(sale.discount);
+  const vatInP = sale.vatMode === "INCLUSIVE" ? toPaisa(sale.tax) : 0;
+  return fromPaisa(Math.max(0, netP - toPaisa(sale.taxableAmount ?? 0) - vatInP - toPaisa(sale.exemptAmount ?? 0)));
 }

@@ -104,17 +104,18 @@ export async function PUT(req: Request, { params }: { params: Promise<{ id: stri
     const b = await req.json();
     // RC3: the VAT status of an item is a tax decision — Pharmacy Admin only, audited.
     // It applies to future sales; every bill keeps the VAT status it was sold with.
-    let vatExempt: boolean | undefined;
+    let vatExempt: boolean | null | undefined;
     if (b.vatExempt !== undefined) {
-      if (typeof b.vatExempt !== "boolean") throw httpError(400, "vatExempt must be true or false");
+      if (typeof b.vatExempt !== "boolean" && b.vatExempt !== null) throw httpError(400, "vatExempt must be true (exempt), false (VAT applicable) or null (not classified)");
       const current = await db.medicine.findUnique({ where: { id: Number(id) }, select: { vatExempt: true, name: true } });
       if (!current) throw httpError(404, "Medicine not found");
       if (current.vatExempt !== b.vatExempt) {
-        if (session.role !== "PHARMACY_ADMIN") throw httpError(403, "Only a Pharmacy Admin can change whether a medicine is VAT-exempt");
+        if (session.role !== "PHARMACY_ADMIN") throw httpError(403, "Only a Pharmacy Admin can change a medicine's VAT classification");
         vatExempt = b.vatExempt;
         await audit(db, {
           pharmacyId: session.pharmacyId, actor: { id: session.id, username: session.username, role: session.role }, category: "BUSINESS",
-          action: "MEDICINE_VAT_STATUS_CHANGED", entity: "Medicine", entityId: Number(id), metadata: { medicine: current.name, vatExempt: { before: current.vatExempt, after: b.vatExempt } }, request: req,
+          action: "MEDICINE_VAT_STATUS_CHANGED", entity: "Medicine", entityId: Number(id), reason: typeof b.vatReason === "string" && b.vatReason.trim() ? b.vatReason.trim().slice(0, 300) : null,
+          metadata: { medicine: current.name, vatExempt: { before: current.vatExempt, after: b.vatExempt } }, request: req,
         });
       }
     }

@@ -13,7 +13,7 @@ import * as payApi from "@/app/api/customers/[id]/pay/route";
 
 async function stock(name: string, rate: number, qty = 50, extra: { vatExempt?: boolean } = {}) {
   const m = await makeMedicine(name);
-  if (extra.vatExempt) await db.medicine.update({ where: { id: m.id }, data: { vatExempt: true } });
+  await db.medicine.update({ where: { id: m.id }, data: { vatExempt: extra.vatExempt ?? false } });
   const b = await db.medicineBatch.create({ data: { pharmacyId: testPharmacy.id, medicineId: m.id, batchNumber: `E-${m.id}`, purchaseRate: rate / 2, sellingRate: rate, quantity: qty, expiryDate: new Date("2029-01-01") } });
   return { m, b };
 }

@@ -12,7 +12,9 @@ export async function GET() {
   try {
     const { db, pharmacyId } = await requireTenant({ access: "read" });
     const settings = await getPharmacyProfile(db, pharmacyId);
-    return NextResponse.json(settings ?? {});
+    // RC3.1: how many active medicines still have no VAT classification.
+    const unclassifiedMedicines = await db.medicine.count({ where: { isActive: true, vatExempt: null } });
+    return NextResponse.json(settings ? { ...settings, unclassifiedMedicines } : {});
   } catch (e) {
     return apiError(e);
   }
@@ -27,6 +29,11 @@ export async function PUT(req: Request) {
     const vatRate = b.vatRate === undefined || b.vatRate === null || b.vatRate === "" ? 0 : Number(b.vatRate);
     if (!isValidVatRate(vatRate)) {
       const e = new Error("VAT rate must be a number from 0 to 100 with at most 2 decimals") as Error & { status?: number };
+      e.status = 400;
+      throw e;
+    }
+    if (b.unclassifiedVatRule !== undefined && !["BLOCK", "TAXABLE", "EXEMPT"].includes(b.unclassifiedVatRule)) {
+      const e = new Error("Rule for unclassified medicines must be BLOCK, TAXABLE or EXEMPT") as Error & { status?: number };
       e.status = 400;
       throw e;
     }
@@ -69,13 +76,14 @@ export async function PUT(req: Request) {
       vatRate,
       ...(b.vatPricingMode !== undefined ? { vatPricingMode: b.vatPricingMode as "EXCLUSIVE" | "INCLUSIVE" } : {}),
       ...(b.enforceMrpCeiling !== undefined ? { enforceMrpCeiling: Boolean(b.enforceMrpCeiling) } : {}),
+      ...(b.unclassifiedVatRule !== undefined ? { unclassifiedVatRule: b.unclassifiedVatRule as "BLOCK" | "TAXABLE" | "EXEMPT" } : {}),
     };
 
     // Only the caller's own pharmacy; its code and status are not editable here.
     const settings = await db.$transaction(async (tx) => {
       const before = await getPharmacyProfile(tx, pharmacyId);
       const after = await tx.pharmacy.update({ where: { id: pharmacyId }, data, select: PHARMACY_PROFILE_SELECT });
-      const keys = ["vatRate", "vatPricingMode", "enforceMrpCeiling", "allowExpiredSales"] as const;
+      const keys = ["vatRate", "vatPricingMode", "enforceMrpCeiling", "allowExpiredSales", "unclassifiedVatRule"] as const;
       const changed = keys.filter((k) => before && before[k] !== after[k]);
       if (changed.length) {
         await audit(tx, {

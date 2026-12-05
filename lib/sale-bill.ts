@@ -16,11 +16,34 @@ export type PricedLine = {
   quantity: number;
   sellingRate: number;
   purchaseRate: number;
+  /** VAT class used for the calculation. */
   vatExempt: boolean;
+  /** What is stored on the invoice line: true / false, or null when an unclassified medicine was sold on a bill without VAT. */
+  vatExemptRecorded: boolean | null;
   medicineName: string;
 };
 
-export type BillSettings = { allowExpiredSales: boolean; enforceMrpCeiling: boolean };
+export type BillSettings = {
+  allowExpiredSales: boolean;
+  enforceMrpCeiling: boolean;
+  /** RC3.1: whether this bill charges VAT (VAT on and rate > 0). */
+  vatApplies?: boolean;
+  /** RC3.1: what to do with a medicine whose VAT classification is not set (default BLOCK). */
+  unclassifiedVatRule?: "BLOCK" | "TAXABLE" | "EXEMPT";
+};
+
+/**
+ * RC3.1: the VAT class of a line. Never guessed: an unclassified medicine on a VAT bill is
+ * refused (BLOCK) unless the admin chose a rule for unclassified medicines.
+ */
+export function resolveVatClass(medicine: { name: string; vatExempt: boolean | null }, settings: BillSettings): { calc: boolean; recorded: boolean | null } {
+  if (medicine.vatExempt != null) return { calc: medicine.vatExempt, recorded: medicine.vatExempt };
+  if (!settings.vatApplies) return { calc: false, recorded: null }; // no VAT on this bill: nothing to decide
+  const rule = settings.unclassifiedVatRule ?? "BLOCK";
+  if (rule === "TAXABLE") return { calc: false, recorded: false };
+  if (rule === "EXEMPT") return { calc: true, recorded: true };
+  throw httpError(409, `${medicine.name} has no VAT classification yet. A Pharmacy Admin must mark it "VAT applicable" or "VAT exempt" (Medicines page) before it can be sold on a VAT bill.`, { code: "VAT_UNCLASSIFIED" });
+}
 
 /**
  * Resolve each requested item to a batch and its price, WITHOUT changing stock.
@@ -56,13 +79,16 @@ export async function priceBillItems(
     if (!kept && settings.enforceMrpCeiling && batch.mrp != null && toPaisa(sellingRate) > toPaisa(batch.mrp)) {
       throw httpError(409, `${med.name} (batch ${batch.batchNumber}): selling price Rs. ${sellingRate.toFixed(2)} is above the MRP Rs. ${batch.mrp.toFixed(2)} — correct the selling price first`);
     }
+    // Lines already on an edited invoice keep the VAT class they were sold with.
+    const cls = kept && kept.vatExempt != null ? { calc: kept.vatExempt, recorded: kept.vatExempt } : resolveVatClass(med, settings);
     out.push({
       medicineId: med.id,
       batchId: batch.id,
       quantity: q,
       sellingRate,
       purchaseRate: kept ? kept.purchaseRate : batch.purchaseRate,
-      vatExempt: kept?.vatExempt ?? med.vatExempt,
+      vatExempt: cls.calc,
+      vatExemptRecorded: cls.recorded,
       medicineName: med.name,
     });
   }
@@ -91,6 +117,6 @@ export function saleItemRows(pharmacyId: number, lines: PricedLine[], bill: VatB
     amount: fromPaisa(bill.lines[i].grossP),
     discount: fromPaisa(bill.lines[i].discountP),
     vatAmount: fromPaisa(bill.lines[i].vatP),
-    vatExempt: l.vatExempt,
+    vatExempt: l.vatExemptRecorded,
   }));
 }

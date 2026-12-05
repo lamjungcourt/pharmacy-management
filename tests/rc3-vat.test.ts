@@ -80,7 +80,7 @@ describe("pricing & costing (pure)", () => {
 
 async function stockedMedicine(opts: { name: string; rate: number; vatExempt?: boolean; mrp?: number | null; qty?: number }) {
   const m = await makeMedicine(opts.name);
-  if (opts.vatExempt) await db.medicine.update({ where: { id: m.id }, data: { vatExempt: true } });
+  await db.medicine.update({ where: { id: m.id }, data: { vatExempt: opts.vatExempt ?? false } });
   const batch = await db.medicineBatch.create({
     data: { pharmacyId: testPharmacy.id, medicineId: m.id, batchNumber: `B-${m.id}`, purchaseRate: opts.rate / 2, sellingRate: opts.rate, mrp: opts.mrp ?? null, quantity: opts.qty ?? 50, expiryDate: new Date("2029-01-01") },
   });

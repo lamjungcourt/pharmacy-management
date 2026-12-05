@@ -146,6 +146,13 @@ export async function recordSaleReturn(tx: Tx, actor: Actor, input: RecordReturn
   // Rounding guard: never return more value than the bill.
   if (returnedValueP + valueP > totalP) valueP = Math.max(0, totalP - returnedValueP);
   const returnVatP = Math.min(lines.reduce((s, l) => s + l.vatP, 0), valueP);
+  // Keep the per-medicine VAT consistent with the (possibly capped) return VAT.
+  let vatExcessP = lines.reduce((s, l) => s + l.vatP, 0) - returnVatP;
+  for (let k = lines.length - 1; vatExcessP > 0 && k >= 0; k--) {
+    const cut = Math.min(vatExcessP, lines[k].vatP);
+    lines[k].vatP -= cut;
+    vatExcessP -= cut;
+  }
 
   // Credit first (credit sale), the rest refunded.
   let creditP = 0;
@@ -182,7 +189,7 @@ export async function recordSaleReturn(tx: Tx, actor: Actor, input: RecordReturn
       pharmacyId, saleId: sale.id, reason: input.reason || null, returnNo, settled: true,
       totalAmount: fromPaisa(valueP), creditAmount: fromPaisa(creditP), refundAmount: fromPaisa(refundP), refundMethod, vatAmount: fromPaisa(returnVatP),
       createdById: actor.id, idempotencyKey: input.idempotencyKey ?? null,
-      items: { create: lines.map((l) => ({ pharmacyId, saleItemId: l.saleItemId, quantity: l.quantity, amount: fromPaisa(Math.max(0, l.amountP)) })) },
+      items: { create: lines.map((l) => ({ pharmacyId, saleItemId: l.saleItemId, quantity: l.quantity, amount: fromPaisa(Math.max(0, l.amountP)), vatAmount: fromPaisa(l.vatP) })) },
     },
   });
   await audit(tx, {

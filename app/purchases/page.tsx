@@ -8,7 +8,7 @@ import { allocate } from "@/lib/vat";
 import { landedUnitCosts, marginPercent, markupPercent } from "@/lib/pricing";
 
 type Batch = { id: number; batchNumber: string; purchaseRate?: number; sellingRate: number; mrp?: number | null; expiryDate: string; quantity: number };
-type Medicine = { id: number; name: string; sku: string; genericName?: string | null; strength?: string | null; vatExempt?: boolean; batches: Batch[] };
+type Medicine = { id: number; name: string; sku: string; genericName?: string | null; strength?: string | null; vatExempt?: boolean | null; batches: Batch[] };
 type Supplier = { id: number; name: string; dueAmount: number; payable: number; advance: number };
 type Line = {
   medicineId: string; batchNumber: string; quantity: string; freeQuantity: string;
@@ -93,7 +93,7 @@ function PurchasesPageInner() {
 
   useEffect(() => {
     fetch("/api/medicines").then((r) => r.json()).then((m) => {
-      const list: Medicine[] = m.map((x: any) => ({ id: x.id, name: x.name, sku: x.sku, genericName: x.genericName, strength: x.strength, vatExempt: !!x.vatExempt, batches: x.batches ?? [] }));
+      const list: Medicine[] = m.map((x: any) => ({ id: x.id, name: x.name, sku: x.sku, genericName: x.genericName, strength: x.strength, vatExempt: x.vatExempt ?? null, batches: x.batches ?? [] }));
       setMeds(list);
       const medicineId = searchParams.get("medicineId");
       if (medicineId && list.some((x: Medicine) => String(x.id) === medicineId)) {
@@ -143,7 +143,8 @@ function PurchasesPageInner() {
       sellingRate: l.sellingRate || (last ? String(last.sellingRate) : ""),
       mrp: l.mrp || (last?.mrp != null ? String(last.mrp) : ""),
       // VAT % follows the medicine: none for VAT-exempt items, the pharmacy rate otherwise (editable).
-      vatPercent: list.find((m) => String(m.id) === medicineId)?.vatExempt ? "" : defaultVat,
+      // Unclassified medicines get no default — the person entering the invoice decides.
+      vatPercent: list.find((m) => String(m.id) === medicineId)?.vatExempt === false ? defaultVat : "",
     });
   }
   function chooseBatch(i: number, batchNumber: string) {
@@ -191,7 +192,7 @@ function PurchasesPageInner() {
       sellingRate: String(sellingRate),
       mrp: "",
       vat: "0",
-      vatPercent: med.vatExempt ? "" : defaultVat,
+      vatPercent: med.vatExempt === false ? defaultVat : "",
       ccRate: "",
       expiryDate: exp.toISOString().slice(0, 10),
     };
@@ -513,7 +514,7 @@ function PurchasesPageInner() {
     load();
     loadSuppliers();
     loadDrafts();
-    fetch("/api/medicines").then((r) => r.json()).then((m) => setMeds(m.map((x: any) => ({ id: x.id, name: x.name, sku: x.sku, genericName: x.genericName, strength: x.strength, vatExempt: !!x.vatExempt, batches: x.batches ?? [] }))));
+    fetch("/api/medicines").then((r) => r.json()).then((m) => setMeds(m.map((x: any) => ({ id: x.id, name: x.name, sku: x.sku, genericName: x.genericName, strength: x.strength, vatExempt: x.vatExempt ?? null, batches: x.batches ?? [] }))));
   }
 
   return (

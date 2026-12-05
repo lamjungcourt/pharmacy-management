@@ -1,3 +1,4 @@
+import { audit } from "@/lib/audit";
 import { NextResponse } from "next/server";
 import type { Prisma } from "@prisma/client";
 import { requireTenant } from "@/lib/tenant";
@@ -18,10 +19,14 @@ export async function GET(req: Request) {
   const { searchParams } = new URL(req.url);
   const q = searchParams.get("q") ?? "";
   const includeInactive = searchParams.get("includeInactive") === "1";
+  // RC3.1: ?vat=unclassified | applicable | exempt
+  const vat = searchParams.get("vat");
+  const vatFilter = vat === "unclassified" ? { vatExempt: null } : vat === "applicable" ? { vatExempt: false } : vat === "exempt" ? { vatExempt: true } : {};
   const medicines = await db.medicine.findMany({
     where: {
       AND: [
         includeInactive ? {} : { isActive: true },
+        vatFilter,
         {
           OR: [
             { name: { contains: q, mode: "insensitive" } },
@@ -128,6 +133,14 @@ export async function POST(req: Request) {
         const med = await tx.medicine.create({
           data: { ...master, pharmacyId, sku: master.sku ?? (await nextSku(tx, pharmacyId)) },
         });
+        // RC3.1: a VAT classification chosen at registration is recorded like any later change.
+        if (master.vatExempt != null) {
+          await audit(tx, {
+            pharmacyId, actor: { id: session.id, username: session.username, role: session.role }, category: "BUSINESS",
+            action: "MEDICINE_VAT_STATUS_CHANGED", entity: "Medicine", entityId: med.id,
+            metadata: { medicine: med.name, vatExempt: { before: null, after: master.vatExempt }, at: "registration" }, request: req,
+          });
+        }
 
         if (purchaseInput && checked) {
           purchaseInput.items[0].medicineId = med.id;

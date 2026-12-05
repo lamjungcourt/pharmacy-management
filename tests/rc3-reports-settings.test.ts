@@ -15,7 +15,7 @@ const today = new Date().toISOString().slice(0, 10);
 
 async function stocked(name: string, rate: number, vatExempt = false) {
   const m = await makeMedicine(name);
-  if (vatExempt) await db.medicine.update({ where: { id: m.id }, data: { vatExempt: true } });
+  await db.medicine.update({ where: { id: m.id }, data: { vatExempt } });
   const b = await db.medicineBatch.create({ data: { pharmacyId: testPharmacy.id, medicineId: m.id, batchNumber: `R-${m.id}`, purchaseRate: rate / 2, sellingRate: rate, landedCost: rate / 2, quantity: 100, expiryDate: new Date("2029-01-01") } });
   return { m, b };
 }
@@ -43,6 +43,8 @@ describe("VAT summary report", () => {
     expect(r.status, JSON.stringify(r.body)).toBe(200);
     // sales: s1 taxable 300 (VAT 39) + exempt 40; s2 no VAT 100; legacy 100 + VAT 13
     expect([r.body.sales.bills, r.body.sales.taxableValue, r.body.sales.nonTaxableValue, r.body.sales.vat]).toEqual([3, 400, 140, 52]);
+    // RC3.1: 40 exempt medicine + 100 taxable medicine sold on a bill without VAT
+    expect([r.body.sales.exemptValue, r.body.sales.noVatValue]).toEqual([40, 100]);
     expect([r.body.salesReturns.count, r.body.salesReturns.vat]).toEqual([1, 13]);
     expect(r.body.outputVat).toBe(39);
     expect([r.body.purchases.taxableValue, r.body.purchases.vat, r.body.inputVat]).toEqual([1000, 130, 130]);
@@ -83,7 +85,8 @@ describe("VAT-exempt items and cost redaction", () => {
     await loginAs(await makeUser("ADMIN"));
     const r = await call(medicineApi.PUT, { method: "PUT", params: { id: String(created.body.id) }, body: { name: "Exempt Syrup", vatExempt: false } });
     expect([r.status, r.body.vatExempt]).toEqual([200, false]);
-    expect(await db.auditLog.count({ where: { action: "MEDICINE_VAT_STATUS_CHANGED" } })).toBe(1);
+    // RC3.1: the classification chosen at registration is audited too.
+    expect(await db.auditLog.count({ where: { action: "MEDICINE_VAT_STATUS_CHANGED" } })).toBe(2);
   });
 
   it("a cashier never receives landed cost", async () => {

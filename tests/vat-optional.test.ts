@@ -13,7 +13,7 @@ async function setup(vatRate: number) {
   const admin = await makeUser("ADMIN");
   await loginAs(admin);
   const med = await call(medicinesApi.POST, {
-    body: { name: "VAT Tab", batchNumber: "V-1", quantity: 100, purchaseRate: 5, sellingRate: 100, expiryDate: "2028-06-30", idempotencyKey: key() },
+    body: { name: "VAT Tab", vatExempt: false, batchNumber: "V-1", quantity: 100, purchaseRate: 5, sellingRate: 100, expiryDate: "2028-06-30", idempotencyKey: key() },
   });
   expect(med.status, JSON.stringify(med.body)).toBeLessThan(300);
   return { items: [{ medicineId: med.body.id, batchId: med.body.batches[0].id, quantity: 2 }] };

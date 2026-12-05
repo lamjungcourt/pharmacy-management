@@ -70,7 +70,7 @@ export async function POST(req:Request){
    // RC3: price + VAT computed in paisa by lib/vat.ts (discount before VAT, VAT-exempt items,
    // VAT-inclusive / exclusive pricing, one rounding per bill); stock moves only after every check passed.
    if(b.applyVat!==undefined && typeof b.applyVat!=="boolean") throw httpError(400,"applyVat must be true or false");
-   const priced=await priceBillItems(tx,b.items.map((i:any)=>({medicineId:Number(i.medicineId),batchId:i.batchId?Number(i.batchId):null,quantity:Number(i.quantity)})),{allowExpiredSales:!!settings?.allowExpiredSales,enforceMrpCeiling:settings?.enforceMrpCeiling??true});
+   const priced=await priceBillItems(tx,b.items.map((i:any)=>({medicineId:Number(i.medicineId),batchId:i.batchId?Number(i.batchId):null,quantity:Number(i.quantity)})),{allowExpiredSales:!!settings?.allowExpiredSales,enforceMrpCeiling:settings?.enforceMrpCeiling??true,vatApplies:b.applyVat!==false&&(settings?.vatRate??0)>0,unclassifiedVatRule:settings?.unclassifiedVatRule??"BLOCK"});
    const bill=billOf(priced,{discount:discountIn,vatRate:settings?.vatRate??0,mode:settings?.vatPricingMode??"EXCLUSIVE",applyVat:b.applyVat!==false});
    const customerIdForStock=b.customerId?Number(b.customerId):undefined;
    for(const l of priced){

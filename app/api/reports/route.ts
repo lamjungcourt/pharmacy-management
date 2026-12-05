@@ -68,9 +68,10 @@ export async function GET(req: Request) {
     paymentsByMethodP.set(k, (paymentsByMethodP.get(k) ?? 0) + toPaisa(p.amount));
   }
 
-  const totalRevenue = sales.reduce((s, x) => s + x.total, 0);
-  const totalDiscount = sales.reduce((s, x) => s + x.discount, 0);
-  const totalTax = sales.reduce((s, x) => s + x.tax, 0);
+  // RC3.1: summed in paisa, so the report equals the sum of the invoices exactly.
+  const totalRevenue = fromPaisa(sales.reduce((s, x) => s + toPaisa(x.total), 0));
+  const totalDiscount = fromPaisa(sales.reduce((s, x) => s + toPaisa(x.discount), 0));
+  const totalTax = fromPaisa(sales.reduce((s, x) => s + toPaisa(x.tax), 0));
   const totalProfit = sales.reduce(
     (s, x) => s + x.items.reduce((p, i) => p + (i.sellingRate - i.purchaseRate) * i.quantity, 0),
     0
@@ -89,7 +90,7 @@ export async function GET(req: Request) {
     const key = periodKey(sale.saleDate, groupBy);
     const row = salesByPeriod.get(key) ?? { period: key, bills: 0, revenue: 0, profit: 0 };
     row.bills += 1;
-    row.revenue += sale.total;
+    row.revenue = fromPaisa(toPaisa(row.revenue) + toPaisa(sale.total));
     row.profit += sale.items.reduce((p, i) => p + (i.sellingRate - i.purchaseRate) * i.quantity, 0);
     salesByPeriod.set(key, row);
   }

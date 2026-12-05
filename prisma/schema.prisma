@@ -102,6 +102,8 @@ model Pharmacy {
   vatPricingMode             VatPricingMode              @default(EXCLUSIVE)
   /// RC3: refuse to sell / price above the MRP printed on the pack.
   enforceMrpCeiling          Boolean                     @default(true)
+  /// RC3.1: what a VAT bill does with a medicine whose VAT classification is not set.
+  unclassifiedVatRule        UnclassifiedVatRule         @default(BLOCK)
   status                     PharmacyStatus              @default(ACTIVE)
   // Set by a Super Admin (reason required); every user of a suspended pharmacy is
   // blocked on their next request. Data is never deleted.
@@ -351,8 +353,9 @@ model Medicine {
   minStock            Int                  @default(0)
   reorderLevel        Int                  @default(0)
   isActive            Boolean              @default(true)
-  /// RC3: VAT-exempt item (no VAT charged on it even when the bill has VAT).
-  vatExempt           Boolean              @default(false)
+  /// RC3.1 VAT classification: true = VAT exempt, false = VAT applicable, null = NOT CLASSIFIED yet
+  /// (never guessed — see Pharmacy.unclassifiedVatRule for what happens when one is sold).
+  vatExempt           Boolean?
   createdAt           DateTime             @default(now())
   updatedAt           DateTime             @updatedAt
   batches             MedicineBatch[]
@@ -837,6 +840,8 @@ model ReturnItem {
   saleItemId Int
   quantity   Int
   amount     Float
+  /// RC3.1: VAT included in amount for this medicine (null before RC3.1).
+  vatAmount  Float?
   return     Return   @relation(fields: [returnId], references: [id], onDelete: Cascade)
   saleItem   SaleItem @relation(fields: [saleItemId], references: [id])
 
@@ -1018,4 +1023,11 @@ model SaleRevision {
 
   @@unique([saleId, revisionNo])
   @@index([pharmacyId])
+}
+
+/// RC3.1: selling a medicine whose VAT classification is not set, on a bill that charges VAT.
+enum UnclassifiedVatRule {
+  BLOCK
+  TAXABLE
+  EXEMPT
 }

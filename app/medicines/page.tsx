@@ -21,7 +21,15 @@ export default function Medicines() {
   const [isAdmin, setIsAdmin] = useState(false);
   const [saving, setSaving] = useState(false);
   const [f, setF] = useState<Record<string, string>>({ ...EMPTY_MASTER });
-  const [vatExempt, setVatExempt] = useState(false);
+  // RC3.1: VAT classification must be chosen explicitly ("" = not chosen yet on the form).
+  const [vatChoice, setVatChoice] = useState<"" | "APPLICABLE" | "EXEMPT" | "LATER">("");
+  const [vatFilter, setVatFilter] = useState<"" | "unclassified" | "applicable" | "exempt">(() => {
+    if (typeof window === "undefined") return "";
+    const v = new URLSearchParams(window.location.search).get("vat");
+    return v === "unclassified" || v === "applicable" || v === "exempt" ? v : "";
+  });
+  const [isPharmacyAdmin, setIsPharmacyAdmin] = useState(false);
+  const [selected, setSelected] = useState<number[]>([]);
   const [st, setSt] = useState<Record<string, string>>({ ...EMPTY_STOCK });
   // How the stock entered here is recorded: a purchase from a vendor (default), or
   // opening stock the shop already had before using this app (no amount owed).
@@ -31,13 +39,15 @@ export default function Medicines() {
   const [newVendor, setNewVendor] = useState<string | null>(null);
   const [idempotencyKey, setIdempotencyKey] = useState(newKey);
 
-  const load = () => fetch("/api/medicines?q=" + encodeURIComponent(q)).then((r) => r.json()).then(setRows);
+  const load = () => fetch("/api/medicines?q=" + encodeURIComponent(q) + (vatFilter ? `&vat=${vatFilter}` : "")).then((r) => r.json()).then(setRows);
   const loadSuppliers = () => fetch("/api/suppliers").then((r) => (r.ok ? r.json() : [])).then((x) => setSuppliers(Array.isArray(x) ? x.filter((s: Supplier) => s.isActive !== false) : []));
-  useEffect(() => { load(); }, [q]);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  useEffect(() => { load(); setSelected([]); }, [q, vatFilter]);
   useEffect(() => {
     fetch("/api/auth/me").then((r) => (r.ok ? r.json() : null)).then((me) => {
       // Adding stock on this form records a purchase: needs the Purchases "add" permission.
       const admin = !!me?.permissions?.purchases?.includes("add");
+      setIsPharmacyAdmin(me?.role === "PHARMACY_ADMIN");
       setIsAdmin(admin);
       if (admin) loadSuppliers();
     });
@@ -88,7 +98,11 @@ export default function Medicines() {
       return;
     }
     setSaving(true);
-    const body: Record<string, unknown> = { ...f, vatExempt };
+    if (!vatChoice) {
+      setMsg("Choose the VAT classification of this medicine (VAT applicable, VAT exempt, or classify later).");
+      return;
+    }
+    const body: Record<string, unknown> = { ...f, vatExempt: vatChoice === "EXEMPT" ? true : vatChoice === "APPLICABLE" ? false : null };
     if (hasStock) {
       Object.assign(body, st, { entryType, idempotencyKey });
       if (entryType === "PURCHASE") Object.assign(body, p, { paymentReference: p.paymentMethod !== "CASH" ? p.paymentReference : "" });
@@ -114,7 +128,7 @@ export default function Medicines() {
     }
     setOk({ text, purchaseId: pu?.id, receiptId: pu?.upfrontPayment?.id, receiptNo: pu?.upfrontPayment?.paymentNo, medicineId: j.id });
     setF({ ...EMPTY_MASTER, minStock: f.minStock, reorderLevel: f.reorderLevel });
-    setVatExempt(false);
+    setVatChoice("");
     setSt({ ...EMPTY_STOCK });
     setP({ ...p, invoiceNo: "", paidAmount: "", paymentReference: "", creditDueDate: "" });
     setIdempotencyKey(newKey());
@@ -146,6 +160,19 @@ export default function Medicines() {
     );
   };
 
+
+  // RC3.1: classify several medicines at once (admin, reason required, audited).
+  async function bulkClassify(vatExempt: boolean | null) {
+    const label = vatExempt === true ? "VAT exempt" : vatExempt === false ? "VAT applicable" : "not classified";
+    const reason = window.prompt(`Mark ${selected.length} medicine(s) as ${label}. Only future sales are affected.\nReason (required):`, "");
+    if (!reason || reason.trim().length < 3) return;
+    const r = await fetch("/api/medicines/vat-classification", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ medicineIds: selected, vatExempt, reason }) });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) { setMsg(j.error ?? "Could not change the VAT classification"); return; }
+    setOk({ text: `✅ ${j.changed} medicine(s) marked ${label}` });
+    setSelected([]);
+    load();
+  }
   return (
     <section>
       <h1>{t("medicines")}</h1>
@@ -171,9 +198,17 @@ export default function Medicines() {
             {field("barcode", t("barcode"))}
             {field("minStock", t("minStock"), { type: "number" })}
             {field("reorderLevel", t("reorderLevel"), { type: "number" })}
-            <label style={{ display: "flex", gap: 6, alignItems: "center", fontWeight: 400 }}>
-              <input type="checkbox" style={{ width: "auto" }} checked={vatExempt} onChange={(e) => setVatExempt(e.target.checked)} data-testid="vat-exempt" />
-              VAT-exempt item (no VAT on sales)
+            <label data-testid="vat-class-field">
+              VAT classification *
+              <select value={vatChoice} onChange={(e) => setVatChoice(e.target.value as typeof vatChoice)} data-testid="vat-class">
+                <option value="">— Choose —</option>
+                <option value="APPLICABLE">VAT applicable (VAT is charged on sales)</option>
+                <option value="EXEMPT">VAT exempt (no VAT on sales)</option>
+                <option value="LATER">Not sure yet — classify later</option>
+              </select>
+              <small className="muted" style={{ display: "block", fontWeight: 400 }}>
+                {vatChoice === "LATER" ? "It cannot be sold on a VAT bill until an admin classifies it (unless Pharmacy Profile says otherwise)." : "Check the supplier invoice / VAT rules for this item. Only an admin can change it later."}
+              </small>
             </label>
           </div>
 
@@ -284,10 +319,31 @@ export default function Medicines() {
         )}
       </div>
       <div className="panel">
+        <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center", marginBottom: 10 }} data-testid="vat-toolbar">
+          <label style={{ display: "inline-flex", gap: 6, alignItems: "center", fontWeight: 400 }}>
+            VAT:
+            <select value={vatFilter} onChange={(e) => setVatFilter(e.target.value as typeof vatFilter)} data-testid="vat-filter" style={{ width: "auto" }}>
+              <option value="">All</option>
+              <option value="unclassified">⚠️ Not classified</option>
+              <option value="applicable">VAT applicable</option>
+              <option value="exempt">VAT exempt</option>
+            </select>
+          </label>
+          {isPharmacyAdmin && selected.length > 0 && (
+            <span style={{ display: "inline-flex", gap: 6, alignItems: "center", flexWrap: "wrap" }} data-testid="bulk-vat">
+              <b>{selected.length} selected:</b>
+              <button type="button" className="ghost" onClick={() => bulkClassify(false)} data-testid="bulk-applicable">Mark VAT applicable</button>
+              <button type="button" className="ghost" onClick={() => bulkClassify(true)} data-testid="bulk-exempt">Mark VAT exempt</button>
+              <button type="button" className="ghost" onClick={() => bulkClassify(null)}>Mark not classified</button>
+              <button type="button" className="ghost" onClick={() => setSelected([])}>Clear</button>
+            </span>
+          )}
+        </div>
         <table>
           <thead>
             <tr>
-              <th>{t("medicine")}</th><th>{t("sku")}</th><th>{t("batch")}</th><th>{t("expiryDate")}</th><th>{t("qty")}</th>
+              {isPharmacyAdmin && <th><input type="checkbox" style={{ width: "auto" }} aria-label="Select all" checked={rows.length > 0 && selected.length === rows.length} onChange={(e) => setSelected(e.target.checked ? rows.map((m) => m.id) : [])} /></th>}
+              <th>{t("medicine")}</th><th>VAT</th><th>{t("sku")}</th><th>{t("batch")}</th><th>{t("expiryDate")}</th><th>{t("qty")}</th>
               {isAdmin && <th>{t("buy")}</th>}
               <th>{t("sell")}</th><th>{t("status")}</th><th></th>
             </tr>
@@ -296,7 +352,9 @@ export default function Medicines() {
             {rows.flatMap((m) =>
               (m.batches.length ? m.batches : [null]).map((b: any, i: number) => (
                 <tr key={b?.id ?? `${m.id}-empty-${i}`}>
+                  {isPharmacyAdmin && <td>{i === 0 && <input type="checkbox" style={{ width: "auto" }} aria-label={`Select ${m.name}`} checked={selected.includes(m.id)} onChange={(e) => setSelected(e.target.checked ? [...selected, m.id] : selected.filter((x) => x !== m.id))} data-testid={`select-med-${m.id}`} />}</td>}
                   <td><Link href={`/medicines/${m.id}`}>{m.name}</Link></td>
+                  <td>{i === 0 && <VatBadge v={m.vatExempt} />}</td>
                   <td>{m.sku}</td>
                   <td>{b?.batchNumber ?? "—"}</td>
                   <td>{b ? formatDate(b.expiryDate) : "—"}</td>
@@ -316,4 +374,11 @@ export default function Medicines() {
       </div>
     </section>
   );
+}
+
+/** RC3.1: VAT classification badge. */
+function VatBadge({ v }: { v: boolean | null | undefined }) {
+  if (v === true) return <span className="badge ok" title="No VAT on sales">Exempt</span>;
+  if (v === false) return <span className="badge" title="VAT charged on sales">VAT</span>;
+  return <span className="badge warn" title="Not classified yet — an admin must choose">⚠️ Not set</span>;
 }

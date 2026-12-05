@@ -10,7 +10,7 @@ type SaleDetail = {
   customer?: { name: string } | null; cancelled: boolean;
   items: { medicineId: number; batchId: number; quantity: number; sellingRate: number; vatExempt: boolean | null; medicine: { name: string }; batch: { batchNumber: string } }[];
 };
-type Med = { id: number; name: string; vatExempt?: boolean; batches: { id: number; batchNumber: string; quantity: number; sellingRate: number; mrp?: number | null }[] };
+type Med = { id: number; name: string; vatExempt?: boolean | null; batches: { id: number; batchNumber: string; quantity: number; sellingRate: number; mrp?: number | null }[] };
 
 const P = (n: number) => Math.round(Number((n * 100).toPrecision(15)));
 

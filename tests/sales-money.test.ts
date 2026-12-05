@@ -19,7 +19,7 @@ async function setup(vatRate = 0) {
   await db.pharmacy.update({ where: { id: testPharmacy.id }, data: { vatRate } });
   const admin = await makeUser("ADMIN");
   await loginAs(admin);
-  const med = await call(medicinesApi.POST, { body: { name: `Money Tab ${key().slice(0, 6)}`, batchNumber: `MT-${key().slice(0, 6)}`, quantity: 100, purchaseRate: 50, sellingRate: 100, expiryDate: "2028-06-30", idempotencyKey: key() } });
+  const med = await call(medicinesApi.POST, { body: { name: `Money Tab ${key().slice(0, 6)}`, batchNumber: `MT-${key().slice(0, 6)}`, quantity: 100, purchaseRate: 50, sellingRate: 100, expiryDate: "2028-06-30", vatExempt: false, idempotencyKey: key() } });
   expect(med.status, JSON.stringify(med.body)).toBeLessThan(300);
   return { admin, medicineId: med.body.id as number, batchId: med.body.batches[0].id as number };
 }
@@ -319,7 +319,7 @@ describe("independent review findings (regressions)", () => {
 
   it("an older full-price return does not under-value a later return on a discounted bill", async () => {
     const s = await setup();
-    const m2 = await call(medicinesApi.POST, { body: { name: `Second ${key().slice(0, 5)}`, batchNumber: `S2-${key().slice(0, 5)}`, quantity: 50, purchaseRate: 50, sellingRate: 500, expiryDate: "2028-06-30", idempotencyKey: key() } });
+    const m2 = await call(medicinesApi.POST, { body: { name: `Second ${key().slice(0, 5)}`, batchNumber: `S2-${key().slice(0, 5)}`, quantity: 50, purchaseRate: 50, sellingRate: 500, expiryDate: "2028-06-30", vatExempt: false, idempotencyKey: key() } });
     const sale = await call(salesApi.POST, { body: { items: [{ medicineId: s.medicineId, batchId: s.batchId, quantity: 5 }, { medicineId: m2.body.id, batchId: m2.body.batches[0].id, quantity: 1 }], discount: 200, paymentMethod: "CASH" } });
     expect(sale.body.total).toBe(800); // 500 + 500 - 200
     const lineA = sale.body.items.find((i: { medicineId: number }) => i.medicineId === s.medicineId).id;
