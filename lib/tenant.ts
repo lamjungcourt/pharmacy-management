@@ -42,6 +42,8 @@ export const TENANT_MODELS: ReadonlySet<string> = new Set([
   "ImportJob",
   "CustomerAdjustment",
   "CustomerPaymentAllocation",
+  "PurchaseDraft",
+  "SaleRevision",
 ]);
 
 /** Same API as PrismaClient; every tenant-model query is limited to one pharmacy. */

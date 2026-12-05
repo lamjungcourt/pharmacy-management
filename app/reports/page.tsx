@@ -2,6 +2,7 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { formatDual } from "@/lib/nepali-date";
+import VatSummary from "@/components/VatSummary";
 
 type PeriodRow = { period: string; bills?: number; revenue?: number; profit?: number; count?: number; amount?: number; paid?: number; due?: number };
 type Report = {
@@ -28,6 +29,7 @@ export default function ReportsPage() {
   const [from, setFrom] = useState("");
   const [to, setTo] = useState("");
   const [r, setR] = useState<Report | null>(null);
+  const [vatKey, setVatKey] = useState(0);
 
   const load = () => {
     const params = new URLSearchParams();
@@ -35,6 +37,7 @@ export default function ReportsPage() {
     if (to) params.set("to", to);
     params.set("groupBy", groupBy);
     fetch("/api/reports?" + params.toString()).then((res) => res.json()).then(setR);
+    setVatKey((k) => k + 1);
   };
 
   useEffect(() => {
@@ -84,6 +87,9 @@ export default function ReportsPage() {
           {!r.salesByPeriod.length && <p>No sales in this period.</p>}
         </div>
       </div>
+
+      <h2 style={{ marginTop: 24 }}>VAT Summary</h2>
+      <VatSummary from={from} to={to} reloadKey={vatKey} />
 
       <h2 style={{ marginTop: 24 }}>Purchase Report</h2>
       <div className="cards">

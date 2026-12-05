@@ -23,7 +23,7 @@ g.__pmsTestDb = testDb;
 
 // TRUNCATE is used only by tests: it does not fire the AuditLog append-only row triggers.
 const TABLES = [
-  "AuditLog", "LoginThrottle",
+  "AuditLog", "LoginThrottle", "SaleRevision", "PurchaseDraft",
   "ImportJob", "CustomerAdjustment", "CustomerPaymentAllocation",
   "SubscriptionEvent", "SubscriptionPeriod", "Subscription", "SubscriptionPlan",
   "DocumentSequence",

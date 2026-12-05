@@ -6,6 +6,9 @@ type SaleItem = {
   quantity: number;
   sellingRate: number;
   amount: number;
+  discount?: number;
+  vatAmount?: number | null;
+  vatExempt?: boolean | null;
   medicine: { name: string; sku: string };
   batch: { batchNumber: string; expiryDate: string };
 };
@@ -16,6 +19,11 @@ type Sale = {
   discount: number;
   tax: number;
   total: number;
+  vatRate?: number | null;
+  vatMode?: "EXCLUSIVE" | "INCLUSIVE" | null;
+  taxableAmount?: number | null;
+  exemptAmount?: number | null;
+  editCount?: number;
   paid: number;
   change: number;
   paymentMethod: string;
@@ -81,6 +89,11 @@ export default function PrintInvoice({ params }: { params: Promise<{ id: string 
 
   if (error) return <section><p className="notice error">{error}</p></section>;
   if (!sale || !settings) return <section><p>Loading invoice…</p></section>;
+  // RC3 bills carry their own VAT snapshot (rate / mode / taxable / exempt at the time of
+  // sale) — the bill always prints what was charged, never today's settings.
+  const snap = sale.vatRate != null;
+  const hasVat = sale.tax > 0;
+  const anyExempt = snap && sale.items.some((it) => it.vatExempt);
 
   return (
     <section className="invoiceWrap">
@@ -104,6 +117,7 @@ export default function PrintInvoice({ params }: { params: Promise<{ id: string 
             <p><b>No:</b> {sale.invoiceNo}</p>
             <p><b>Date:</b> {new Date(sale.saleDate).toLocaleString()}</p>
             <p><b>Cashier:</b> {sale.cashier.name}</p>
+            {(sale.editCount ?? 0) > 0 && <p><b>Revised:</b> {sale.editCount} time(s)</p>}
             {sale.customer && <p><b>Customer:</b> {sale.customer.name}{sale.customer.phone ? ` (${sale.customer.phone})` : ""}</p>}
           </div>
         </header>
@@ -116,6 +130,7 @@ export default function PrintInvoice({ params }: { params: Promise<{ id: string 
               <th>Qty</th>
               <th>Rate</th>
               <th>Amount</th>
+              {snap && hasVat && <th>VAT</th>}
             </tr>
           </thead>
           <tbody>
@@ -127,6 +142,7 @@ export default function PrintInvoice({ params }: { params: Promise<{ id: string 
                 <td>{it.quantity}</td>
                 <td>{it.sellingRate.toFixed(2)}</td>
                 <td>{it.amount.toFixed(2)}</td>
+                {snap && hasVat && <td>{it.vatExempt ? "Exempt" : (it.vatAmount ?? 0).toFixed(2)}</td>}
               </tr>
             ))}
           </tbody>
@@ -134,7 +150,14 @@ export default function PrintInvoice({ params }: { params: Promise<{ id: string 
         <div className="invoiceTotals">
           <p>Subtotal: Rs. {sale.subtotal.toFixed(2)}</p>
           <p>Discount: Rs. {sale.discount.toFixed(2)}</p>
-          {sale.tax > 0 ? <p>VAT: Rs. {sale.tax.toFixed(2)}</p> : <p>VAT: not applied</p>}
+          {snap && hasVat ? (
+            <div className="invoiceVat" data-testid="invoice-vat">
+              <p>Taxable amount{sale.vatMode === "INCLUSIVE" ? " (excl. VAT)" : ""}: Rs. {(sale.taxableAmount ?? 0).toFixed(2)}</p>
+              {anyExempt && <p>VAT-exempt amount: Rs. {(sale.exemptAmount ?? 0).toFixed(2)}</p>}
+              <p>VAT @ {sale.vatRate}%: Rs. {sale.tax.toFixed(2)}</p>
+              {sale.vatMode === "INCLUSIVE" && <p className="muted">Prices include VAT</p>}
+            </div>
+          ) : hasVat ? <p>VAT: Rs. {sale.tax.toFixed(2)}</p> : <p>VAT: not applied</p>}
           <h2>Total: Rs. {sale.total.toFixed(2)}</h2>
           <p>Paid ({sale.paymentMethod}): Rs. {sale.paid.toFixed(2)}</p>
           <p>Change: Rs. {sale.change.toFixed(2)}</p>
