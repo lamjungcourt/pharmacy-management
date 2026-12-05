@@ -1,6 +1,6 @@
 {
   "name": "pharmacy-management",
-  "version": "1.0.0",
+  "version": "1.3.0-rc3",
   "private": true,
   "scripts": {
     "dev": "next dev",
@@ -19,7 +19,10 @@
     "platform:extend-trial": "tsx prisma/extend-trial.ts",
     "db:seed": "tsx prisma/seed.ts",
     "db:cleanup-demo": "tsx prisma/cleanup-demo.ts",
-    "db:reset-to-admin-only": "tsx prisma/reset-to-admin-only.ts"
+    "db:reset-to-admin-only": "tsx prisma/reset-to-admin-only.ts",
+    "lint": "eslint .",
+    "db:seed-sample": "tsx prisma/seed-dev-sample.ts",
+    "prisma:validate": "prisma validate"
   },
   "dependencies": {
     "@prisma/client": "^6.16.0",
@@ -32,12 +35,15 @@
     "zod": "^3.25.76"
   },
   "devDependencies": {
+    "@eslint/eslintrc": "^3.3.7",
     "@prisma/adapter-pg": "^6.19.3",
     "@types/bcryptjs": "^2.4.6",
     "@types/node": "^22.15.0",
     "@types/pg": "^8.23.1",
     "@types/react": "^19.1.10",
     "@types/react-dom": "^19.1.7",
+    "eslint": "^9.39.5",
+    "eslint-config-next": "^15.5.4",
     "pg": "^8.23.1",
     "prisma": "^6.16.0",
     "tsx": "^4.20.3",

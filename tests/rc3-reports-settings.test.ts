@@ -29,7 +29,8 @@ describe("VAT summary report", () => {
     const s1 = await call(salesApi.POST, { body: { paymentMethod: "CASH", idempotencyKey: key(), items: [{ medicineId: a.m.id, batchId: a.b.id, quantity: 3 }, { medicineId: e.m.id, batchId: e.b.id, quantity: 1 }] } });
     expect(s1.status, JSON.stringify(s1.body)).toBe(201);
     const s2 = await call(salesApi.POST, { body: { paymentMethod: "CASH", idempotencyKey: key(), applyVat: false, items: [{ medicineId: a.m.id, batchId: a.b.id, quantity: 1 }] } });
-    // a voided-looking pre-RC3 style bill (no snapshot) is still reported as stored
+    expect(s2.status).toBe(201);
+    // a pre-RC3 style bill (no snapshot) is still reported as stored
     const legacy = await call(salesApi.POST, { body: { paymentMethod: "CASH", idempotencyKey: key(), items: [{ medicineId: a.m.id, batchId: a.b.id, quantity: 1 }] } });
     await db.sale.update({ where: { id: legacy.body.id }, data: { vatRate: null, vatMode: null, taxableAmount: null, exemptAmount: null } });
     const line = await db.saleItem.findFirstOrThrow({ where: { saleId: s1.body.id, medicineId: a.m.id } });
@@ -110,5 +111,29 @@ describe("purchase edit audit", () => {
     const log = await db.auditLog.findFirstOrThrow({ where: { action: "PURCHASE_DETAILS_EDITED" } });
     expect(log.reason).toBe("note");
     expect((log.metadata as any).after.notes).toBe("checked");
+  });
+});
+
+describe("development sample data", () => {
+  it("loads consistent data into an empty dev pharmacy, refuses production, non-dev databases and pharmacies with records", async () => {
+    const { loadSampleData } = await import("../prisma/seed-dev-sample");
+    await db.pharmacy.update({ where: { id: testPharmacy.id }, data: { code: "PH-0001" } });
+    await makeUser("ADMIN");
+    await expect(loadSampleData(db, "postgresql://u:p@localhost/pharmacy_live")).rejects.toThrow(/development database/);
+    const env = process.env as Record<string, string | undefined>;
+    const prev = env.NODE_ENV;
+    env.NODE_ENV = "production";
+    await expect(loadSampleData(db, "postgresql://u:p@localhost/pharmacy_dev")).rejects.toThrow(/production/);
+    env.NODE_ENV = prev;
+    const msg = await loadSampleData(db, "postgresql://u:p@localhost/pharmacy_dev");
+    expect(msg).toMatch(/Sample data loaded/);
+    expect([await db.purchase.count(), await db.purchaseDraft.count(), await db.medicine.count({ where: { vatExempt: true } })]).toEqual([2, 1, 4]);
+    const sup = await db.supplier.findFirstOrThrow({ where: { name: "Sample Pharma Distributors" } });
+    const p1 = await db.purchase.findFirstOrThrow({ where: { invoiceNo: "SMP-INV-001" } });
+    expect(sup.dueAmount).toBe(p1.totalAmount);
+    const p2 = await db.purchase.findFirstOrThrow({ where: { invoiceNo: "SMP-INV-002" } });
+    expect(p2.vatAmount).toBeGreaterThan(0);
+    expect(p2.paidAmount).toBe(p2.totalAmount);
+    await expect(loadSampleData(db, "postgresql://u:p@localhost/pharmacy_dev")).rejects.toThrow(/already has/);
   });
 });

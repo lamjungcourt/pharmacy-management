@@ -26,6 +26,7 @@ import * as me from "@/app/api/auth/me/route";
 import * as changePassword from "@/app/api/auth/change-password/route";
 import * as logout from "@/app/api/auth/logout/route";
 import * as suspend from "@/app/api/platform/pharmacies/[id]/suspend/route";
+import * as purchaseDrafts from "@/app/api/purchases/drafts/route";
 import * as platformList from "@/app/api/platform/pharmacies/route";
 import * as extend from "@/app/api/platform/pharmacies/[id]/extend-trial/route";
 import RootLayout from "@/app/layout";
@@ -67,12 +68,14 @@ async function buildFixtures() {
   form.set("file", new Blob(["Customer Name\r\nSweep Import Customer\r\n"]), "sweep.csv");
   const impRes = await importApi.POST(new Request("http://localhost/api/import", { method: "POST", body: form }));
   const imp = { status: impRes.status, body: await impRes.json() };
-  for (const [n, r] of Object.entries({ sup, med, pay, cust, sale, cash, imp })) expect(r.status, `${n}: ${JSON.stringify(r.body)}`).toBeLessThan(300);
+  // RC3: a purchase draft to read / save / finalize / delete.
+  const draft = await call(purchaseDrafts.POST, { body: { data: { supplierId: sup.body.id, invoiceNo: "SW-DRAFT-1", items: [] } } });
+  for (const [n, r] of Object.entries({ sup, med, pay, cust, sale, cash, imp, draft })) expect(r.status, `${n}: ${JSON.stringify(r.body)}`).toBeLessThan(300);
   return {
     supplierId: sup.body.id as number, medicineId: med.body.id as number, batchId: med.body.batches[0].id as number,
     purchaseId: med.body.purchase.id as number, paymentId: pay.body.payment.id as number, customerId: cust.body.id as number,
     saleId: sale.body.id as number, invoiceNo: sale.body.invoiceNo as string, saleItemId: sale.body.items[0].id as number, cashierId: cash.body.id as number,
-    importJobId: imp.body.id as number,
+    importJobId: imp.body.id as number, draftId: draft.body.id as number,
   };
 }
 
@@ -80,7 +83,7 @@ function idFor(path: string): string | undefined {
   const map: [RegExp, keyof Fx][] = [
     [/^customers\/\[id\]/, "customerId"], [/^medicines\/\[id\]/, "medicineId"], [/^purchases\/\[id\]/, "purchaseId"],
     [/^sales\/\[id\]/, "saleId"], [/^supplier-payments\/\[id\]/, "paymentId"], [/^suppliers\/\[id\]/, "supplierId"], [/^users\/\[id\]/, "cashierId"],
-    [/^import\/\[id\]/, "importJobId"],
+    [/^import\/\[id\]/, "importJobId"], [/^purchases\/drafts\/\[id\]/, "draftId"],
   ];
   const hit = map.find(([re]) => re.test(path));
   return hit ? String(fx[hit[1]]) : undefined;
