@@ -1,1 +1,15 @@
-.env.test.local
+node_modules/
+.next/
+out/
+release/
+*.tsbuildinfo
+# local configuration and secrets — never commit or ship
+.env
+.env.local
+.env.*.local
+.env.test
+# database dumps / backups
+*.dump
+*.sql.gz
+*.backup
+backups/

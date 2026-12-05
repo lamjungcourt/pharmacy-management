@@ -2,6 +2,13 @@
 
 A Next.js + TypeScript + PostgreSQL pharmacy management system with login-protected access, POS billing, printable invoices, inventory, purchases, returns, and reporting.
 
+> **Version 1.3.0-rc3 — development release (not deployed).** Based on RC2. Adds correct
+> VAT (exempt items, inclusive/exclusive pricing, VAT summary with reconciliation, VAT on the
+> printed invoice), purchase drafts (Save / Resume / Preview / Finalize), sales invoice
+> editing with revisions, landed / average cost and the MRP ceiling.
+> See **`docs/RELEASE-NOTES-RC3.md`** (incl. known limitations), **`CHANGELOG.md`** and, for a
+> Windows 11 laptop, **`docs/WINDOWS-11-SETUP.md`**.
+
 ## Included
 - **Authentication**: username/password login, bcrypt-hashed passwords, signed session cookies, route protection via middleware, admin-only sections (Users, Settings), logout.
 - **Dashboard** with a Daily/Monthly toggle showing sales, purchases, bills, profit, stock, low-stock/expiry alerts, and total dues (to suppliers and from customers).
@@ -28,7 +35,7 @@ A Next.js + TypeScript + PostgreSQL pharmacy management system with login-protec
 
 ## Run locally
 
-1. Install Node.js 20+ and PostgreSQL.
+1. Install Node.js 22 LTS (20.12+) and PostgreSQL 15–17. On Windows follow `docs/WINDOWS-11-SETUP.md`.
 2. Create a PostgreSQL database named `pharmacy`.
 3. Copy `.env.example` to `.env`, set `DATABASE_URL`, and set `SESSION_SECRET` to a long random string (e.g. `openssl rand -base64 32`).
 4. Run (new, empty database):
@@ -221,13 +228,17 @@ npm run platform:verify-integrity -- --compare before-m4.json   # must print RES
 ```
 
 ## Tests
-Integration tests run against a real, disposable PostgreSQL database (wiped and migrated on every run; its name must contain "test"):
+Integration tests run against a real, disposable PostgreSQL database (wiped and migrated on every run; its name must contain "test"). Put it in `.env.test` (copy `.env.test.example`) — works on Windows too — or set `TEST_DATABASE_URL`:
 ```
-TEST_DATABASE_URL="postgresql://postgres:postgres@localhost:5432/pharmacy_test" npm test
+npm test
 npm run typecheck
+npm run lint
+npm run check      # lint + types + prisma validate + tests + production build
 ```
 
 ## Demo data
+RC3: `npm run db:seed-sample` adds safe sample data for development (suppliers, VAT-exempt and taxable medicines with MRP, purchases, an open purchase draft, customers). It refuses production, databases whose name lacks dev/test/demo/training, and pharmacies that already have purchases or sales.
+
 `npm run db:seed` prepares a new installation in one step:
 - the first pharmacy (`PH-0001`, with a sample profile) and its 14-day free trial;
 - its protected **Pharmacy Admin**: `admin` / `admin123`;

@@ -22,7 +22,9 @@
     "db:reset-to-admin-only": "tsx prisma/reset-to-admin-only.ts",
     "lint": "eslint .",
     "db:seed-sample": "tsx prisma/seed-dev-sample.ts",
-    "prisma:validate": "prisma validate"
+    "prisma:validate": "prisma validate",
+    "setup:dev": "prisma generate && prisma migrate deploy && npm run db:seed",
+    "check": "npm run lint && npm run typecheck && npm run prisma:validate && npm test && npm run build"
   },
   "dependencies": {
     "@prisma/client": "^6.16.0",
@@ -49,5 +51,8 @@
     "tsx": "^4.20.3",
     "typescript": "^5.9.2",
     "vitest": "^3.2.7"
+  },
+  "engines": {
+    "node": ">=20.12"
   }
 }
