@@ -142,7 +142,7 @@ export default function PrintInvoice({ params }: { params: Promise<{ id: string 
                 <td>{it.quantity}</td>
                 <td>{it.sellingRate.toFixed(2)}</td>
                 <td>{it.amount.toFixed(2)}</td>
-                {snap && hasVat && <td>{it.vatExempt ? "Exempt" : (it.vatAmount ?? 0).toFixed(2)}</td>}
+                {snap && hasVat && <td style={{ whiteSpace: "nowrap" }}>{it.vatExempt ? <span title="VAT-exempt item">*</span> : (it.vatAmount ?? 0).toFixed(2)}</td>}
               </tr>
             ))}
           </tbody>
@@ -153,7 +153,7 @@ export default function PrintInvoice({ params }: { params: Promise<{ id: string 
           {snap && hasVat ? (
             <div className="invoiceVat" data-testid="invoice-vat">
               <p>Taxable amount{sale.vatMode === "INCLUSIVE" ? " (excl. VAT)" : ""}: Rs. {(sale.taxableAmount ?? 0).toFixed(2)}</p>
-              {anyExempt && <p>VAT-exempt amount: Rs. {(sale.exemptAmount ?? 0).toFixed(2)}</p>}
+              {anyExempt && <p>VAT-exempt amount (*): Rs. {(sale.exemptAmount ?? 0).toFixed(2)}</p>}
               <p>VAT @ {sale.vatRate}%: Rs. {sale.tax.toFixed(2)}</p>
               {sale.vatMode === "INCLUSIVE" && <p className="muted">Prices include VAT</p>}
             </div>

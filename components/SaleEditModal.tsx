@@ -125,7 +125,7 @@ export default function SaleEditModal({ saleId, onClose, onSaved }: { saleId: nu
         <table style={{ maxWidth: 360, marginLeft: "auto" }}>
           <tbody>
             <tr><td>Subtotal</td><td style={{ textAlign: "right" }}>{(bill.subtotalP / 100).toFixed(2)}</td></tr>
-            <tr><td>Discount</td><td style={{ textAlign: "right" }}>-{(bill.discountP / 100).toFixed(2)}</td></tr>
+            <tr><td>Discount</td><td style={{ textAlign: "right" }}>{bill.discountP ? `-${(bill.discountP / 100).toFixed(2)}` : "0.00"}</td></tr>
             <tr><td>Taxable / exempt</td><td style={{ textAlign: "right" }}>{(bill.taxableP / 100).toFixed(2)} / {(bill.exemptP / 100).toFixed(2)}</td></tr>
             <tr><td>VAT</td><td style={{ textAlign: "right" }}>{(bill.vatP / 100).toFixed(2)}</td></tr>
             <tr><td><b>New total</b></td><td style={{ textAlign: "right" }}><b data-testid="edit-new-total">Rs. {newTotal.toFixed(2)}</b></td></tr>

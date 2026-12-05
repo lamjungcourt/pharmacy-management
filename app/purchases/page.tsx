@@ -318,6 +318,22 @@ function PurchasesPageInner() {
     setPaymentMethod(u.paymentMethod ?? "CASH");
     setPaymentReference(u.paymentReference ?? "");
   }
+  /** A draft saved without the screen's own snapshot (e.g. by another tool): rebuild the form from the purchase fields. */
+  function uiFromBody(d: any) {
+    const str = (v: unknown) => (v === undefined || v === null ? "" : String(v));
+    return {
+      supplierId: str(d.supplierId), invoiceNo: str(d.invoiceNo), purchaseDate: str(d.purchaseDate), paymentType: d.paymentType, paidDate: str(d.paidDate),
+      discountMode: d.discountAmount != null && d.discountPercent == null ? "AMOUNT" : "PERCENT",
+      discountValue: str(d.discountPercent ?? d.discountAmount), roundOff: d.roundOff !== false, landedCharges: str(d.landedCharges),
+      invoiceFileUrl: str(d.invoiceFileUrl), invoiceFileName: str(d.invoiceFileName), paidAmount: d.paymentType === "CREDIT" ? str(d.paidAmount) : "",
+      paymentMethod: d.paymentMethod || "CASH", paymentReference: str(d.paymentReference),
+      lines: (Array.isArray(d.items) ? d.items : []).map((l: any) => ({
+        medicineId: str(l.medicineId), batchNumber: str(l.batchNumber), quantity: str(l.quantity), freeQuantity: str(l.freeQuantity ?? 0),
+        purchaseRate: str(l.purchaseRate), sellingRate: str(l.sellingRate), mrp: str(l.mrp), vat: str(l.vat ?? 0), vatPercent: str(l.vatPercent),
+        expiryDate: str(l.expiryDate).slice(0, 10), ccRate: str(l.ccRate),
+      })),
+    };
+  }
   const hasContent = lines.some((l) => l.medicineId || l.batchNumber || l.quantity) || !!invoiceNo || !!supplierId;
 
   function resetForm() {
@@ -386,7 +402,7 @@ function PurchasesPageInner() {
     const r = await fetch(`/api/purchases/drafts/${id}`);
     const j = await r.json().catch(() => ({}));
     if (!r.ok) { setDraftMsg(j.error ?? "Could not open the draft"); return; }
-    applyUi(j.data?._ui ?? {});
+    applyUi(j.data?._ui ?? uiFromBody(j.data ?? {}));
     setDraftId(j.id);
     setDraftVersion(j.version);
     setIdempotencyKey(newKey());
@@ -741,7 +757,7 @@ function PurchasesPageInner() {
             <table style={{ maxWidth: 380, marginLeft: "auto" }}>
               <tbody>
                 <tr><td>Subtotal</td><td style={{ textAlign: "right" }}>{preview.totals.subtotal.toFixed(2)}</td></tr>
-                <tr><td>Discount</td><td style={{ textAlign: "right" }}>-{preview.totals.discountAmount.toFixed(2)}</td></tr>
+                <tr><td>Discount</td><td style={{ textAlign: "right" }}>{preview.totals.discountAmount ? `-${preview.totals.discountAmount.toFixed(2)}` : "0.00"}</td></tr>
                 <tr><td>Taxable value</td><td style={{ textAlign: "right" }}>{preview.totals.taxableAmount.toFixed(2)}</td></tr>
                 <tr><td>VAT</td><td style={{ textAlign: "right" }}>{preview.totals.vatAmount.toFixed(2)}</td></tr>
                 {preview.totals.roundingAmount !== 0 && <tr><td>Rounding</td><td style={{ textAlign: "right" }}>{preview.totals.roundingAmount.toFixed(2)}</td></tr>}
