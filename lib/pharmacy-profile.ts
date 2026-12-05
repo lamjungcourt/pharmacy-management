@@ -15,6 +15,8 @@ export const PHARMACY_PROFILE_SELECT = {
   logoUrl: true,
   allowExpiredSales: true,
   vatRate: true,
+  vatPricingMode: true,
+  enforceMrpCeiling: true,
 } satisfies Prisma.PharmacySelect;
 
 export async function getPharmacyProfile(client: PrismaClient | Prisma.TransactionClient, pharmacyId: number) {

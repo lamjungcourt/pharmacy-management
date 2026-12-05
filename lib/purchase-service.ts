@@ -5,6 +5,8 @@ import type { Prisma } from "@prisma/client";
 import { httpError } from "./api-error";
 import { fromPaisa, parseAmount, toPaisa } from "./money";
 import type { PurchaseLineInput } from "./validation/purchase";
+import { allocate } from "./vat";
+import { landedUnitCosts } from "./pricing";
 
 type Tx = Prisma.TransactionClient;
 
@@ -21,6 +23,8 @@ export type PreparedLine = {
   amount: number;
   ccRate: number | null;
   mrp: number | null;
+  vatRate: number | null;
+  landedUnitCost: number;
 };
 
 /** One discount for the whole purchase invoice (entered as % or as an amount), and
@@ -29,6 +33,7 @@ export type InvoiceTerms = {
   discountPercent?: number | null;
   discountAmount?: number | null;
   roundOff?: boolean;
+  landedCharges?: number | null;
 };
 
 /** Validate amounts and compute totals without touching the database.
@@ -44,17 +49,14 @@ export type InvoiceTerms = {
 export function computePurchaseTotals(lines: PurchaseLineInput[], terms: InvoiceTerms = {}) {
   let subtotalP = 0;
   let lineDiscountP = 0;
-  let vatP = 0;
   const base = lines.map((l, i) => {
     const grossP = l.quantity * toPaisa(l.purchaseRate);
     const discP = toPaisa(l.discount);
-    const vP = toPaisa(l.vat);
     if (discP > grossP) throw httpError(400, `Line ${i + 1}: discount cannot be more than the line amount`);
     const sellingRate = l.sellingRate === undefined || l.sellingRate === null || l.sellingRate === "" ? l.purchaseRate : parseAmount(l.sellingRate, `Line ${i + 1} sellingRate`, { allowZero: true });
     subtotalP += grossP;
     lineDiscountP += discP;
-    vatP += vP;
-    return { line: l, sellingRate, grossP, discP, vP };
+    return { line: l, sellingRate, grossP, discP };
   });
 
   // ---- invoice-level discount
@@ -80,26 +82,33 @@ export function computePurchaseTotals(lines: PurchaseLineInput[], terms: Invoice
     if (invoiceDiscP > eligibleP) throw httpError(400, `Discount (${fromPaisa(invoiceDiscP).toFixed(2)}) cannot be more than the purchase amount (${fromPaisa(eligibleP).toFixed(2)})`);
   }
   // Spread it over the lines in proportion to their value (exact in paisa).
-  const shares = base.map(() => 0);
-  if (invoiceDiscP > 0 && eligibleP > 0) {
-    const raw = base.map((b) => ((b.grossP - b.discP) * invoiceDiscP) / eligibleP);
-    let given = 0;
-    raw.forEach((r, i) => { shares[i] = Math.floor(r); given += shares[i]; });
-    const order = raw.map((r, i) => ({ i, frac: r - Math.floor(r) })).sort((a, b) => b.frac - a.frac || a.i - b.i);
-    for (let k = 0; given < invoiceDiscP && k < order.length; k++) { shares[order[k].i] += 1; given += 1; }
-  }
+  const shares = invoiceDiscP > 0 && eligibleP > 0 ? allocate(invoiceDiscP, base.map((b) => b.grossP - b.discP)) : base.map(() => 0);
 
-  const computed = base.map((b, i) => ({ line: b.line, sellingRate: b.sellingRate, discountP: b.discP + shares[i], amountP: b.grossP - b.discP - shares[i] + b.vP }));
+  // ---- VAT. RC3: with a VAT % the VAT is calculated on the value AFTER every discount
+  // (line discount and the line's share of the invoice discount), rounded per line.
+  // Without a VAT %, the VAT amount entered is used unchanged (pre-RC3 behaviour).
+  let vatP = 0;
+  const computed = base.map((b, i) => {
+    const netExVatP = b.grossP - b.discP - shares[i];
+    const pct = b.line.vatPercent ?? null;
+    const vP = pct != null ? Math.round((netExVatP * pct) / 100) : toPaisa(b.line.vat);
+    vatP += vP;
+    return { line: b.line, sellingRate: b.sellingRate, discountP: b.discP + shares[i], netExVatP, vatP: vP, vatRate: pct, amountP: netExVatP + vP };
+  });
+  const chargesP = toPaisa(terms.landedCharges ?? 0);
+  const landed = landedUnitCosts(computed.map((c) => ({ netExVatP: c.netExVatP, units: c.line.quantity + c.line.freeQuantity })), chargesP);
   const linesTotalP = computed.reduce((s, c) => s + c.amountP, 0);
   const roundingP = terms.roundOff ? Math.round(linesTotalP / 100) * 100 - linesTotalP : 0;
   const totalP = linesTotalP + roundingP;
   return {
-    computed,
+    computed: computed.map((c, i) => ({ ...c, landedUnitCost: landed[i] })),
     subtotal: fromPaisa(subtotalP),
     discountAmount: fromPaisa(lineDiscountP + invoiceDiscP),
     invoiceDiscount: fromPaisa(invoiceDiscP),
     discountPercent,
     vatAmount: fromPaisa(vatP),
+    taxableAmount: fromPaisa(computed.reduce((s, c) => s + (c.vatP > 0 ? c.netExVatP : 0), 0)),
+    landedCharges: fromPaisa(chargesP),
     roundOff: !!terms.roundOff,
     roundingAmount: fromPaisa(roundingP),
     totalAmount: fromPaisa(totalP),
@@ -110,7 +119,12 @@ export function computePurchaseTotals(lines: PurchaseLineInput[], terms: Invoice
 export async function applyPurchaseStock(tx: Tx, lines: PurchaseLineInput[], supplierId: number | null, pharmacyId: number, terms: InvoiceTerms = {}): Promise<{ prepared: PreparedLine[]; totals: ReturnType<typeof computePurchaseTotals> }> {
   const totals = computePurchaseTotals(lines, terms);
   const prepared: PreparedLine[] = [];
-  for (const { line, sellingRate, amountP, discountP } of totals.computed) {
+  const settings = await tx.pharmacy.findUnique({ where: { id: pharmacyId }, select: { enforceMrpCeiling: true } });
+  for (const [i, { line, sellingRate, amountP, discountP, vatP, vatRate, landedUnitCost }] of totals.computed.entries()) {
+    // MRP ceiling (RC3): the selling price may not be above the MRP printed on the pack.
+    if ((settings?.enforceMrpCeiling ?? true) && line.mrp != null && toPaisa(sellingRate) > toPaisa(line.mrp)) {
+      throw httpError(400, `Line ${i + 1}: selling price ${sellingRate.toFixed(2)} cannot be above the MRP ${line.mrp.toFixed(2)}`);
+    }
     // Always resolve to the existing Medicine record by id — never create a
     // second, disconnected medicine here.
     const med = await tx.medicine.findFirst({ where: { id: line.medicineId, pharmacyId } });
@@ -128,6 +142,7 @@ export async function applyPurchaseStock(tx: Tx, lines: PurchaseLineInput[], sup
             sellingRate,
             expiryDate: new Date(line.expiryDate),
             supplierId: supplierId ?? existing.supplierId,
+            landedCost: landedUnitCost,
             // MRP only changes when this purchase gives one (never guessed).
             ...(line.mrp != null ? { mrp: line.mrp } : {}),
           },
@@ -143,6 +158,7 @@ export async function applyPurchaseStock(tx: Tx, lines: PurchaseLineInput[], sup
             expiryDate: new Date(line.expiryDate),
             supplierId,
             mrp: line.mrp ?? null,
+            landedCost: landedUnitCost,
           },
         });
     prepared.push({
@@ -154,10 +170,12 @@ export async function applyPurchaseStock(tx: Tx, lines: PurchaseLineInput[], sup
       purchaseRate: line.purchaseRate,
       sellingRate,
       discount: fromPaisa(discountP),
-      vat: line.vat,
+      vat: fromPaisa(vatP),
       amount: fromPaisa(amountP),
       ccRate: line.ccRate ?? null,
       mrp: line.mrp ?? null,
+      vatRate,
+      landedUnitCost,
     });
   }
   return { prepared, totals };

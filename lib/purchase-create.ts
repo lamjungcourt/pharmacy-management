@@ -15,10 +15,11 @@ type Tx = Prisma.TransactionClient;
 export type PurchaseCreateInput = z.output<typeof purchaseCreateInput>;
 
 /** Invoice-level discount / rounding from the request. */
-export const termsOf = (b: { discountPercent?: number | null; discountAmount?: number | null; roundOff?: boolean }) => ({
+export const termsOf = (b: { discountPercent?: number | null; discountAmount?: number | null; roundOff?: boolean; landedCharges?: number | null }) => ({
   discountPercent: b.discountPercent ?? null,
   discountAmount: b.discountAmount ?? null,
   roundOff: !!b.roundOff,
+  landedCharges: b.landedCharges ?? 0,
 });
 
 /** Validate the money rules before any write. Returns the parsed dates and totals. */
@@ -79,6 +80,7 @@ export async function createPurchaseInTx(
       roundOff: totals.roundOff,
       roundingAmount: totals.roundingAmount,
       vatAmount: totals.vatAmount,
+      landedCharges: totals.landedCharges,
       totalAmount: totals.totalAmount,
       // With a supplier, paidAmount is maintained from allocations by the ledger.
       paidAmount: supplierId == null ? b.paidAmount : 0,

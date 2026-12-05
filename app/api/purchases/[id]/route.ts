@@ -9,6 +9,7 @@ import { applyPurchaseStock } from "@/lib/purchase-service";
 import { lockSupplier, purchaseRef, rebalanceSupplier } from "@/lib/supplier-ledger";
 import { fromPaisa, toPaisa } from "@/lib/money";
 import { z } from "zod";
+import { audit } from "@/lib/audit";
 
 function purchaseIdFrom(id: string) {
   const n = Number(id);
@@ -66,6 +67,9 @@ const purchaseEditInput = z.object({
   discountPercent: invoiceTermsShape.discountPercent,
   discountAmount: invoiceTermsShape.discountAmount,
   roundOff: z.boolean().optional(),
+  landedCharges: invoiceTermsShape.landedCharges,
+  // RC3: a reason is recorded in the audit trail for every edit (optional for text-only edits).
+  reason: optionalText(500).optional(),
 });
 
 // Editing a purchase. Text fields can always be edited. Lines / supplier / date can
@@ -149,12 +153,14 @@ export async function PUT(req: Request, { params }: { params: Promise<{ id: stri
             await tx.purchaseItem.deleteMany({ where: { purchaseId } });
             // 2. apply the new lines.
             const sent = (k: string) => Object.prototype.hasOwnProperty.call(raw, k);
+            const landedCharges = sent("landedCharges") ? b.landedCharges : existing.landedCharges;
             const terms = sent("discountPercent") || sent("discountAmount") || sent("roundOff")
-              ? { discountPercent: b.discountPercent ?? null, discountAmount: b.discountAmount ?? null, roundOff: !!b.roundOff }
+              ? { discountPercent: b.discountPercent ?? null, discountAmount: b.discountAmount ?? null, roundOff: !!b.roundOff, landedCharges }
               : {
                   discountPercent: existing.discountPercent,
                   discountAmount: existing.discountPercent == null && existing.invoiceDiscount > 0 ? existing.invoiceDiscount : null,
                   roundOff: existing.roundOff,
+                  landedCharges,
                 };
             const { prepared, totals } = await applyPurchaseStock(tx, b.items, newSupplierId, session.pharmacyId, terms);
             const upfrontP = allocations.reduce((s, a) => s + toPaisa(a.amount), 0);
@@ -171,6 +177,7 @@ export async function PUT(req: Request, { params }: { params: Promise<{ id: stri
             data.roundOff = totals.roundOff;
             data.roundingAmount = totals.roundingAmount;
             data.vatAmount = totals.vatAmount;
+            data.landedCharges = totals.landedCharges;
             data.totalAmount = totals.totalAmount;
             if (newSupplierId == null) data.paidAmount = totals.totalAmount;
             data.items = { create: prepared.map(({ batchQuantityAfter, ...item }) => ({ ...item, pharmacyId: session.pharmacyId })) };
@@ -192,6 +199,24 @@ export async function PUT(req: Request, { params }: { params: Promise<{ id: stri
           if (existing.supplierId != null) await rebalanceSupplier(tx, existing.supplierId);
           if (supplierChanged && newSupplierId != null) await rebalanceSupplier(tx, newSupplierId);
         }
+        // RC3: every edit of a recorded purchase is audited with the before / after figures.
+        const after = await tx.purchase.findUniqueOrThrow({ where: { id: purchaseId }, include: { items: true } });
+        const brief = (p: typeof existing) => ({
+          supplierId: p.supplierId, invoiceNo: p.invoiceNo, purchaseDate: p.purchaseDate, subtotal: p.subtotal, discountAmount: p.discountAmount,
+          vatAmount: p.vatAmount, landedCharges: p.landedCharges, totalAmount: p.totalAmount, notes: p.notes, creditDueDate: p.creditDueDate,
+          items: p.items.map((i) => ({ medicineId: i.medicineId, batchId: i.batchId, quantity: i.quantity, freeQuantity: i.freeQuantity, purchaseRate: i.purchaseRate, sellingRate: i.sellingRate, discount: i.discount, vat: i.vat, vatRate: i.vatRate, amount: i.amount })),
+        });
+        await audit(tx, {
+          pharmacyId: session.pharmacyId,
+          actor: { id: session.id, username: session.username, role: session.role },
+          category: "BUSINESS",
+          action: financial ? "PURCHASE_EDITED" : "PURCHASE_DETAILS_EDITED",
+          entity: "Purchase",
+          entityId: purchaseId,
+          reason: b.reason ?? null,
+          metadata: JSON.parse(JSON.stringify({ before: brief(existing), after: brief(after) })),
+          request: req,
+        });
         return tx.purchase.findUniqueOrThrow({ where: { id: purchaseId }, include: { items: { include: { medicine: true, batch: true } }, supplier: true } });
       },
       { timeout: 30_000 }

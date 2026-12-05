@@ -45,8 +45,18 @@ describe("MRP", () => {
     expect(opening.body.batches[0].mrp).toBe(18);
   });
 
-  it("selling price above MRP is allowed but flagged; invalid MRP refused", async () => {
+  it("RC3: with the MRP ceiling ON (default) a selling price above MRP is refused at purchase", async () => {
     await loginAs(await makeUser("ADMIN"));
+    const m = await makeMedicine("Ceiling MRP");
+    const r = await buy([line(m.id, { sellingRate: 120, mrp: 100 })]);
+    expect(r.status).toBe(400);
+    expect(r.body.error).toMatch(/above the MRP/);
+    expect((await buy([line(m.id, { sellingRate: 100, mrp: 100 })])).status).toBeLessThan(300);
+  });
+
+  it("with the MRP ceiling switched OFF: selling price above MRP is allowed but flagged; invalid MRP refused", async () => {
+    await loginAs(await makeUser("ADMIN"));
+    await db.pharmacy.update({ where: { id: 1 }, data: { enforceMrpCeiling: false } });
     const m = await makeMedicine("Above MRP");
     const ok = await buy([line(m.id, { sellingRate: 120, mrp: 100 })]);
     expect(ok.status).toBeLessThan(300);

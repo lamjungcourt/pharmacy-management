@@ -1,6 +1,8 @@
 import {NextResponse} from "next/server"; import { requireTenant } from "@/lib/tenant"; import {apiError, httpError, readJson} from "@/lib/api-error"; import { fromPaisa, parseAmount, toPaisa } from "@/lib/money"; import {canSeeCost, redactSaleForRole} from "@/lib/authz"; import type {Prisma} from "@prisma/client";
 import { getPharmacyProfile } from "@/lib/pharmacy-profile";
 import { formatInvoiceNo, nextDocNumber } from "@/lib/doc-sequence";
+import { billOf, priceBillItems, saleItemRows } from "@/lib/sale-bill";
+import { saleVatFields } from "@/lib/vat";
 
 export async function GET(req: Request) {
   try {
@@ -65,34 +67,30 @@ export async function POST(req:Request){
    const settings=await getPharmacyProfile(tx,pharmacyId);
    // Next number of this pharmacy's own INV series (locked until this transaction ends).
    const invoiceNo=formatInvoiceNo(await nextDocNumber(tx,pharmacyId,"INV"));
-   let subtotal=0; const items:any[]=[];
-   for(const i of b.items){
-     const med=await tx.medicine.findUnique({where:{id:Number(i.medicineId)},include:{batches:true}});
-     if(!med) throw new Error("Medicine not found");
-     if(!med.isActive) throw httpError(409,`${med.name} is archived and cannot be sold`);
-     let batch=i.batchId?med.batches.find(x=>x.id===Number(i.batchId)):med.batches.filter(x=>x.quantity>0).sort((a,c)=>a.expiryDate.getTime()-c.expiryDate.getTime())[0];
-     if(!batch) throw new Error(`No stock for ${med.name}`);
-     if(batch.expiryDate < new Date() && !settings?.allowExpiredSales) throw new Error(`Expired batch cannot be sold: ${batch.batchNumber}`);
-     const q=Number(i.quantity); if(q<=0 || batch.quantity<q) throw new Error(`Insufficient stock for ${med.name}`);
-     const amount=q*batch.sellingRate; subtotal+=amount;
-     const updatedBatch=await tx.medicineBatch.update({where:{id:batch.id},data:{quantity:{decrement:q}}});
-     await tx.stockTransaction.create({data:{pharmacyId,medicineId:med.id,batchId:batch.id,type:"SALE",quantity:-q,quantityOut:q,balanceAfter:updatedBatch.quantity,reference:invoiceNo,customerId:b.customerId?Number(b.customerId):undefined,userId:session.id}});
-     items.push({pharmacyId,medicineId:med.id,batchId:batch.id,quantity:q,sellingRate:batch.sellingRate,purchaseRate:batch.purchaseRate,amount});
+   // RC3: price + VAT computed in paisa by lib/vat.ts (discount before VAT, VAT-exempt items,
+   // VAT-inclusive / exclusive pricing, one rounding per bill); stock moves only after every check passed.
+   if(b.applyVat!==undefined && typeof b.applyVat!=="boolean") throw httpError(400,"applyVat must be true or false");
+   const priced=await priceBillItems(tx,b.items.map((i:any)=>({medicineId:Number(i.medicineId),batchId:i.batchId?Number(i.batchId):null,quantity:Number(i.quantity)})),{allowExpiredSales:!!settings?.allowExpiredSales,enforceMrpCeiling:settings?.enforceMrpCeiling??true});
+   const bill=billOf(priced,{discount:discountIn,vatRate:settings?.vatRate??0,mode:settings?.vatPricingMode??"EXCLUSIVE",applyVat:b.applyVat!==false});
+   const customerIdForStock=b.customerId?Number(b.customerId):undefined;
+   for(const l of priced){
+     const updatedBatch=await tx.medicineBatch.update({where:{id:l.batchId},data:{quantity:{decrement:l.quantity}}});
+     if(updatedBatch.quantity<0) throw httpError(400,`Insufficient stock for ${l.medicineName}`);
+     await tx.stockTransaction.create({data:{pharmacyId,medicineId:l.medicineId,batchId:l.batchId,type:"SALE",quantity:-l.quantity,quantityOut:l.quantity,balanceAfter:updatedBatch.quantity,reference:invoiceNo,customerId:customerIdForStock,userId:session.id}});
    }
-   // VAT is optional per bill: applyVat=false sells without VAT; when not sent, the pharmacy's VAT rate applies (unchanged behaviour).
-   if(b.applyVat!==undefined && typeof b.applyVat!=="boolean") throw new Error("applyVat must be true or false");
-   const discount=discountIn;
-   if(toPaisa(discount)>toPaisa(subtotal)) throw httpError(400,`Discount (${discount.toFixed(2)}) cannot be more than the bill subtotal (${subtotal.toFixed(2)})`);
-   const vatRate=b.applyVat===false?0:(settings?.vatRate??0), tax=Math.round((subtotal-discount)*vatRate)/100, total=fromPaisa(toPaisa(subtotal)-toPaisa(discount)+toPaisa(tax)), paid=paidIn??total;
-   const customerId=b.customerId?Number(b.customerId):undefined;
-   if(paid<total){
+   const items=saleItemRows(pharmacyId,priced,bill);
+   const vatFields=saleVatFields(bill);
+   const {subtotal,discount,tax,total}=vatFields;
+   const paid=paidIn??total;
+   const customerId=customerIdForStock;
+   if(toPaisa(paid)<toPaisa(total)){
      // Credit ("udhaar") sale — only allowed against a known customer, who is billed the shortfall.
      if(!customerId) throw new Error("Select a customer to record a credit (udhaar) sale — amount paid is less than total");
      await tx.customer.update({where:{id:customerId},data:{dueAmount:{increment:fromPaisa(toPaisa(total)-toPaisa(paid))}}});
      const cd=await tx.customer.findUniqueOrThrow({where:{id:customerId},select:{dueAmount:true}}); if(fromPaisa(toPaisa(cd.dueAmount))!==cd.dueAmount) await tx.customer.update({where:{id:customerId},data:{dueAmount:fromPaisa(toPaisa(cd.dueAmount))}});
    }
-   const change=paid>total?paid-total:0;
-   return tx.sale.create({data:{pharmacyId,invoiceNo,cashierId:session.id,customerId,subtotal,discount,tax,total,paid,change,paymentMethod:b.paymentMethod??"CASH",idempotencyKey,items:{create:items}} ,include:{items:{include:{medicine:true,batch:true}},cashier: { select: { id: true, name: true } },customer:true}});
+   const change=toPaisa(paid)>toPaisa(total)?fromPaisa(toPaisa(paid)-toPaisa(total)):0;
+   return tx.sale.create({data:{pharmacyId,invoiceNo,cashierId:session.id,customerId,...vatFields,subtotal,discount,tax,total,paid,change,paymentMethod:b.paymentMethod??"CASH",idempotencyKey,items:{create:items}} ,include:{items:{include:{medicine:true,batch:true}},cashier: { select: { id: true, name: true } },customer:true}});
  });
      break; // transaction succeeded
    } catch (e: any) {

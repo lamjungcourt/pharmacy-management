@@ -23,6 +23,7 @@ import { audit, type AuditActor } from "@/lib/audit";
 import { fromPaisa, toPaisa } from "@/lib/money";
 import { formatCustomerReceiptNo, formatReturnNo, nextDocNumber } from "@/lib/doc-sequence";
 import { getCustomerLedger } from "@/lib/customer-ledger";
+import { returnValueOfLine } from "@/lib/vat";
 
 type Tx = Prisma.TransactionClient;
 export type Actor = { id: number; username: string; role: "PHARMACY_ADMIN" | "CASHIER" | "SUPER_ADMIN"; pharmacyId: number };
@@ -109,7 +110,15 @@ export async function recordSaleReturn(tx: Tx, actor: Actor, input: RecordReturn
     returnedValueP += r.settled ? toPaisa(r.totalAmount) : Math.min(v, Math.max(0, totalP - returnedValueP));
   }
   const seen = new Set<number>();
-  const lines: { saleItemId: number; quantity: number; amountP: number; medicineId: number; batchId: number }[] = [];
+  const lines: { saleItemId: number; quantity: number; amountP: number; vatP: number; medicineId: number; batchId: number }[] = [];
+  // RC3 sales carry a VAT snapshot: each line is refunded at exactly its own net value
+  // (its share of the bill discount, plus its own VAT — exempt items carry none).
+  const snapshot = sale.vatRate != null;
+  const lineTotals = (it: (typeof sale.items)[number]) => {
+    const netP = toPaisa(it.amount) - toPaisa(it.discount);
+    const vatP = toPaisa(it.vatAmount ?? 0);
+    return { quantity: it.quantity, totalP: sale.vatMode === "INCLUSIVE" ? netP : netP + vatP, vatP };
+  };
   for (const raw of input.items) {
     const saleItemId = Number(raw.saleItemId);
     const qty = Number(raw.quantity);
@@ -122,12 +131,21 @@ export async function recordSaleReturn(tx: Tx, actor: Actor, input: RecordReturn
     if (qty > left) {
       throw httpError(409, left > 0 ? `Only ${left} unit(s) of this line can still be returned (${item.quantity} sold, ${item.quantity - left} already returned)` : "Everything on this line was already returned");
     }
-    const amountP = netOf(item.id, qty);
-    lines.push({ saleItemId, quantity: qty, amountP, medicineId: item.medicineId, batchId: item.batchId });
+    let amountP: number;
+    let vatP: number;
+    if (snapshot) {
+      ({ valueP: amountP, vatP } = returnValueOfLine(lineTotals(item), returnedQty.get(item.id) ?? 0, qty));
+    } else {
+      // Pre-RC3 sale: unchanged rule (bill net rate); VAT share in proportion (RC2 applied one VAT rate to every line).
+      amountP = netOf(item.id, qty);
+      vatP = totalP > 0 ? Math.round((amountP * toPaisa(sale.tax)) / totalP) : 0;
+    }
+    lines.push({ saleItemId, quantity: qty, amountP, vatP, medicineId: item.medicineId, batchId: item.batchId });
   }
   let valueP = lines.reduce((s, l) => s + l.amountP, 0);
   // Rounding guard: never return more value than the bill.
   if (returnedValueP + valueP > totalP) valueP = Math.max(0, totalP - returnedValueP);
+  const returnVatP = Math.min(lines.reduce((s, l) => s + l.vatP, 0), valueP);
 
   // Credit first (credit sale), the rest refunded.
   let creditP = 0;
@@ -162,14 +180,14 @@ export async function recordSaleReturn(tx: Tx, actor: Actor, input: RecordReturn
   const ret = await tx.return.create({
     data: {
       pharmacyId, saleId: sale.id, reason: input.reason || null, returnNo, settled: true,
-      totalAmount: fromPaisa(valueP), creditAmount: fromPaisa(creditP), refundAmount: fromPaisa(refundP), refundMethod,
+      totalAmount: fromPaisa(valueP), creditAmount: fromPaisa(creditP), refundAmount: fromPaisa(refundP), refundMethod, vatAmount: fromPaisa(returnVatP),
       createdById: actor.id, idempotencyKey: input.idempotencyKey ?? null,
       items: { create: lines.map((l) => ({ pharmacyId, saleItemId: l.saleItemId, quantity: l.quantity, amount: fromPaisa(Math.max(0, l.amountP)) })) },
     },
   });
   await audit(tx, {
     pharmacyId, actor: actorOf(actor), category: "BUSINESS", action: "SALE_RETURN", entity: "Sale", entityId: sale.id, reason: input.reason || null,
-    metadata: { returnId: ret.id, returnNo, invoiceNo: sale.invoiceNo, value: fromPaisa(valueP), credit: fromPaisa(creditP), refund: fromPaisa(refundP), refundMethod, lines: lines.map((l) => ({ saleItemId: l.saleItemId, quantity: l.quantity })) },
+    metadata: { returnId: ret.id, returnNo, invoiceNo: sale.invoiceNo, value: fromPaisa(valueP), vat: fromPaisa(returnVatP), credit: fromPaisa(creditP), refund: fromPaisa(refundP), refundMethod, lines: lines.map((l) => ({ saleItemId: l.saleItemId, quantity: l.quantity })) },
     request: input.request ?? null,
   });
   return { ret, replayed: false };

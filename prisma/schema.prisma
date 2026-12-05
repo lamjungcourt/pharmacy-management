@@ -98,6 +98,10 @@ model Pharmacy {
   paymentQrUpdatedAt         DateTime?
   allowExpiredSales          Boolean                     @default(false)
   vatRate                    Float                       @default(0)
+  /// RC3: how shelf/selling prices relate to VAT (EXCLUSIVE = VAT added on top, as before).
+  vatPricingMode             VatPricingMode              @default(EXCLUSIVE)
+  /// RC3: refuse to sell / price above the MRP printed on the pack.
+  enforceMrpCeiling          Boolean                     @default(true)
   status                     PharmacyStatus              @default(ACTIVE)
   // Set by a Super Admin (reason required); every user of a suspended pharmacy is
   // blocked on their next request. Data is never deleted.
@@ -130,6 +134,8 @@ model Pharmacy {
   importJobs                 ImportJob[]
   customerAdjustments        CustomerAdjustment[]
   subscriptionEvents         SubscriptionEvent[]
+  purchaseDrafts             PurchaseDraft[]
+  saleRevisions              SaleRevision[]
 }
 
 // Per-pharmacy document numbers (INV, SPR, PRN, MED...). `next` is the next number to
@@ -345,6 +351,8 @@ model Medicine {
   minStock            Int                  @default(0)
   reorderLevel        Int                  @default(0)
   isActive            Boolean              @default(true)
+  /// RC3: VAT-exempt item (no VAT charged on it even when the bill has VAT).
+  vatExempt           Boolean              @default(false)
   createdAt           DateTime             @default(now())
   updatedAt           DateTime             @updatedAt
   batches             MedicineBatch[]
@@ -371,6 +379,8 @@ model MedicineBatch {
   // Maximum retail price printed on the pack (separate from the selling price and
   // purchase cost). Null = not recorded (older stock is never guessed).
   mrp                 Float?
+  /// RC3: landed cost per unit (net buy price excl. VAT + share of extra charges, spread over paid+free units) of the latest purchase into this batch.
+  landedCost          Float?
   quantity            Int                  @default(0)
   expiryDate          DateTime
   supplierId          Int?
@@ -581,6 +591,8 @@ model Purchase {
   roundOff          Boolean                     @default(false)
   roundingAmount    Float                       @default(0)
   vatAmount         Float                       @default(0)
+  /// RC3: freight / other costs of this purchase NOT payable to the supplier; used only for landed costing.
+  landedCharges     Float                       @default(0)
   totalAmount       Float
   // CACHE: sum of payment allocations to this purchase (up-front payment, later
   // payments and supplier advance applied FIFO). Recomputed, never set by hand.
@@ -613,6 +625,7 @@ model Purchase {
   allocations       SupplierPaymentAllocation[]
   returns           PurchaseReturn[]
   stockTransactions StockTransaction[]
+  draft             PurchaseDraft?
   createdAt         DateTime                    @default(now())
   updatedAt         DateTime                    @updatedAt
 
@@ -677,32 +690,36 @@ model PurchaseReturnItem {
 }
 
 model PurchaseItem {
-  id           Int                  @id @default(autoincrement())
+  id             Int                  @id @default(autoincrement())
   // Owning pharmacy (tenant). Every query is scoped to it (lib/tenant.ts); a DB trigger
   // rejects links to another pharmacy's rows and any change of pharmacyId.
-  pharmacyId   Int
-  pharmacy     Pharmacy             @relation(fields: [pharmacyId], references: [id], onDelete: Restrict)
-  purchaseId   Int
-  medicineId   Int
-  batchId      Int
-  quantity     Int
-  freeQuantity Int                  @default(0)
-  purchaseRate Float
+  pharmacyId     Int
+  pharmacy       Pharmacy             @relation(fields: [pharmacyId], references: [id], onDelete: Restrict)
+  purchaseId     Int
+  medicineId     Int
+  batchId        Int
+  quantity       Int
+  freeQuantity   Int                  @default(0)
+  purchaseRate   Float
   // Selling rate set for the batch at the time of this purchase (snapshot; the batch's
   // *current* sellingRate can move on later purchases without rewriting this history row).
-  sellingRate  Float                @default(0)
-  discount     Float                @default(0)
-  vat          Float                @default(0)
-  amount       Float                @default(0)
+  sellingRate    Float                @default(0)
+  discount       Float                @default(0)
+  vat            Float                @default(0)
+  /// RC3: VAT % the line VAT was calculated from (null = VAT entered as an amount, pre-RC3).
+  vatRate        Float?
+  /// RC3: landed cost per unit (see MedicineBatch.landedCost).
+  landedUnitCost Float?
+  amount         Float                @default(0)
   // Rate quoted for the free units ("CC rate"), entered manually and optional. For
   // information and printing only: it never changes the payable or stock valuation.
-  ccRate       Float?
+  ccRate         Float?
   // MRP printed on the pack for this purchase line (optional).
-  mrp          Float?
-  purchase     Purchase             @relation(fields: [purchaseId], references: [id], onDelete: Cascade)
-  medicine     Medicine             @relation(fields: [medicineId], references: [id])
-  batch        MedicineBatch        @relation(fields: [batchId], references: [id])
-  returnItems  PurchaseReturnItem[]
+  mrp            Float?
+  purchase       Purchase             @relation(fields: [purchaseId], references: [id], onDelete: Cascade)
+  medicine       Medicine             @relation(fields: [medicineId], references: [id])
+  batch          MedicineBatch        @relation(fields: [batchId], references: [id])
+  returnItems    PurchaseReturnItem[]
 
   @@index([pharmacyId])
 }
@@ -721,6 +738,13 @@ model Sale {
   subtotal           Float
   discount           Float                       @default(0)
   tax                Float                       @default(0)
+  /// RC3 VAT snapshot. null on sales recorded before RC3 (their stored figures are kept as they are).
+  vatRate            Float?
+  vatMode            VatPricingMode?
+  taxableAmount      Float?
+  exemptAmount       Float?
+  editedAt           DateTime?
+  editCount          Int                         @default(0)
   total              Float
   paid               Float
   change             Float
@@ -741,6 +765,7 @@ model Sale {
   stockTransactions  StockTransaction[]
   // Back-relation for Return.sale (required for the schema to validate; no column).
   returns            Return[]
+  revisions          SaleRevision[]
 
   @@unique([pharmacyId, invoiceNo])
   @@unique([pharmacyId, idempotencyKey])
@@ -761,6 +786,9 @@ model SaleItem {
   purchaseRate Float
   discount     Float         @default(0)
   amount       Float
+  /// RC3: VAT on this line (share of the bill VAT) and whether the item was VAT-exempt. null before RC3.
+  vatAmount    Float?
+  vatExempt    Boolean?
   sale         Sale          @relation(fields: [saleId], references: [id], onDelete: Cascade)
   medicine     Medicine      @relation(fields: [medicineId], references: [id])
   batch        MedicineBatch @relation(fields: [batchId], references: [id])
@@ -788,6 +816,8 @@ model Return {
   creditAmount   Float          @default(0)
   refundAmount   Float          @default(0)
   refundMethod   PaymentMethod?
+  /// RC3: VAT included in totalAmount (null for returns recorded before RC3).
+  vatAmount      Float?
   createdById    Int?
   idempotencyKey String?
   items          ReturnItem[]
@@ -932,4 +962,60 @@ model CustomerPaymentAllocation {
   @@index([pharmacyId])
   @@index([paymentId])
   @@index([saleId])
+}
+
+/// RC3: how VAT relates to the selling price.
+enum VatPricingMode {
+  EXCLUSIVE
+  INCLUSIVE
+}
+
+enum PurchaseDraftStatus {
+  DRAFT
+  FINALIZED
+  DELETED
+}
+
+/// RC3: a purchase invoice being entered. Never touches stock or supplier balances;
+/// only finalizing it records the real Purchase (once — finalizing twice returns the same purchase).
+model PurchaseDraft {
+  id            Int                 @id @default(autoincrement())
+  pharmacyId    Int
+  pharmacy      Pharmacy            @relation(fields: [pharmacyId], references: [id], onDelete: Restrict)
+  status        PurchaseDraftStatus @default(DRAFT)
+  supplierId    Int?
+  invoiceNo     String?
+  /// The purchase form exactly as entered (may be incomplete).
+  data          Json
+  version       Int                 @default(1)
+  purchaseId    Int?                @unique
+  purchase      Purchase?           @relation(fields: [purchaseId], references: [id], onDelete: Restrict)
+  createdById   Int?
+  updatedById   Int?
+  finalizedById Int?
+  finalizedAt   DateTime?
+  deletedById   Int?
+  deletedAt     DateTime?
+  deleteReason  String?
+  createdAt     DateTime            @default(now())
+  updatedAt     DateTime            @updatedAt
+
+  @@index([pharmacyId, status])
+}
+
+/// RC3: the state of a sale BEFORE each edit (append-only), so history is never lost.
+model SaleRevision {
+  id         Int      @id @default(autoincrement())
+  pharmacyId Int
+  pharmacy   Pharmacy @relation(fields: [pharmacyId], references: [id], onDelete: Restrict)
+  saleId     Int
+  sale       Sale     @relation(fields: [saleId], references: [id], onDelete: Restrict)
+  revisionNo Int
+  snapshot   Json
+  reason     String
+  editedById Int?
+  createdAt  DateTime @default(now())
+
+  @@unique([saleId, revisionNo])
+  @@index([pharmacyId])
 }
