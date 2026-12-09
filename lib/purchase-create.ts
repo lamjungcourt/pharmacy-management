@@ -9,6 +9,7 @@ import { applyPurchaseStock, computePurchaseTotals } from "./purchase-service";
 import { lockSupplier, purchaseRef, rebalanceSupplier } from "./supplier-ledger";
 import { recordSupplierPayment } from "./supplier-payments";
 import { fromPaisa, toPaisa } from "./money";
+import { assertPurchaseDateOpen } from "./period-lock";
 import type { z } from "zod";
 
 type Tx = Prisma.TransactionClient;
@@ -60,6 +61,10 @@ export async function createPurchaseInTx(
 
   const replay = await tx.purchase.findFirst({ where: { pharmacyId, idempotencyKey: b.idempotencyKey } });
   if (replay) return { purchaseId: replay.id, replayed: true };
+  // RC3.2 VAT period lock: nothing may be recorded (or back-dated) into a locked VAT period.
+  // Every way of creating a purchase — Purchases page, draft finalisation, "add medicine with
+  // stock" and imports — goes through this function.
+  await assertPurchaseDateOpen(tx, pharmacyId, purchaseDate, "Recording a purchase");
 
   if (b.invoiceNo && supplierId != null) {
     const dup = await tx.purchase.findFirst({ where: { pharmacyId, supplierId, invoiceNo: b.invoiceNo } });

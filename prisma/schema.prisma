@@ -104,6 +104,10 @@ model Pharmacy {
   enforceMrpCeiling          Boolean                     @default(true)
   /// RC3.1: what a VAT bill does with a medicine whose VAT classification is not set.
   unclassifiedVatRule        UnclassifiedVatRule         @default(BLOCK)
+  /// RC3.2: VAT period lock (Nepal calendar date). NULL = no lock. Purchases dated on or before
+  /// this date cannot be financially amended, voided, backdated into, or have their vendor
+  /// invoice number changed. Changed only through /api/settings/vat-lock (never the profile PUT).
+  vatLockedThrough           DateTime?                   @db.Date
   status                     PharmacyStatus              @default(ACTIVE)
   // Set by a Super Admin (reason required); every user of a suspended pharmacy is
   // blocked on their next request. Data is never deleted.

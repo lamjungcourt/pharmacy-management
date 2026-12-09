@@ -10,6 +10,7 @@ import { lockSupplier, purchaseRef, rebalanceSupplier } from "@/lib/supplier-led
 import { fromPaisa, toPaisa } from "@/lib/money";
 import { z } from "zod";
 import { audit } from "@/lib/audit";
+import { assertPurchaseDateOpen, getVatLock, isInLockedPeriod, vatLockError } from "@/lib/period-lock";
 
 function purchaseIdFrom(id: string) {
   const n = Number(id);
@@ -94,6 +95,19 @@ export async function PUT(req: Request, { params }: { params: Promise<{ id: stri
         const newSupplierId = b.supplierId === undefined ? existing.supplierId : b.supplierId ? Number(b.supplierId) : null;
         const supplierChanged = newSupplierId !== existing.supplierId;
         const financial = b.items !== undefined || supplierChanged || b.purchaseDate !== undefined;
+
+        // RC3.2 VAT period lock. A purchase in a locked period keeps its financial record and its
+        // vendor invoice number; text-only edits (notes, attached scan, credit due date) are fine.
+        const vatLock = await getVatLock(tx, session.pharmacyId, { share: true });
+        const inLockedPeriod = isInLockedPeriod(vatLock, existing.purchaseDate);
+        if (inLockedPeriod && financial) throw vatLockError(vatLock!, "Editing the lines, supplier or date");
+        if (inLockedPeriod && b.invoiceNo !== undefined && (b.invoiceNo ?? null) !== (existing.invoiceNo ?? null)) {
+          throw vatLockError(vatLock!, "Changing the vendor invoice number");
+        }
+        // Moving a purchase INTO a locked period (back-dating) is blocked as well.
+        if (financial && b.purchaseDate !== undefined) {
+          await assertPurchaseDateOpen(tx, session.pharmacyId, parseBusinessDate(b.purchaseDate, "purchaseDate"), "Moving this purchase to that date");
+        }
 
         if (b.paidAmount !== undefined && toPaisa(Number(b.paidAmount)) !== toPaisa(existing.paidAmount)) {
           throw httpError(409, "Payments can't be changed by editing the purchase — record or void a supplier payment instead");

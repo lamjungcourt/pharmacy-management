@@ -6,6 +6,7 @@ import { parseOrThrow } from "@/lib/validation/common";
 import { voidInput } from "@/lib/validation/supplier";
 import { lockSupplier, purchaseRef, rebalanceSupplier, releasePurchaseAllocations } from "@/lib/supplier-ledger";
 import { fromPaisa, toPaisa } from "@/lib/money";
+import { assertPurchaseDateOpen } from "@/lib/period-lock";
 
 // Void a purchase (with a reason). Blocked if any of its stock has already moved on
 // or if it has returns. Money already paid against it is NOT lost: it is released and
@@ -27,6 +28,8 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
         if (head.supplierId != null) await lockSupplier(tx, head.supplierId);
         const purchase = await tx.purchase.findUniqueOrThrow({ where: { id: purchaseId }, include: { items: true } });
         if (purchase.status === "CANCELLED") throw httpError(409, "This purchase is already voided");
+        // RC3.2 VAT period lock: a purchase in a filed VAT period cannot be voided.
+        await assertPurchaseDateOpen(tx, session.pharmacyId, purchase.purchaseDate, "Voiding this purchase");
         if ((await tx.purchaseReturn.count({ where: { purchaseId } })) > 0) {
           throw httpError(409, "This purchase has returns recorded against it and can't be voided");
         }
