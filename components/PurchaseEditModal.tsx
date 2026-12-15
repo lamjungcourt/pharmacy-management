@@ -3,6 +3,8 @@
 // restriction (no returns, no later payments / advance applied, stock already sold
 // cannot be reversed) and audits the before/after figures with the reason.
 import { useState } from "react";
+import PurchaseAmendModal from "./PurchaseAmendModal";
+import { useIsPharmacyAdmin } from "./useIsPharmacyAdmin";
 
 type Item = {
   medicineId: number; quantity: number; freeQuantity: number; purchaseRate: number; sellingRate: number; vat: number; vatRate?: number | null; mrp?: number | null; ccRate?: number | null;
@@ -26,6 +28,8 @@ export default function PurchaseEditModal({ purchase, onClose, onSaved }: { purc
   const [reason, setReason] = useState("");
   const [err, setErr] = useState("");
   const [saving, setSaving] = useState(false);
+  const [amending, setAmending] = useState(false);
+  const isAdmin = useIsPharmacyAdmin();
   const upd = (i: number, p: Partial<L>) => setLines(lines.map((l, k) => (k === i ? { ...l, ...p } : l)));
 
   async function save() {
@@ -56,9 +60,16 @@ export default function PurchaseEditModal({ purchase, onClose, onSaved }: { purc
           <label>Credit due date<input type="date" value={creditDueDate} onChange={(e) => setCreditDueDate(e.target.value)} /></label>
         </div>
         <label>Notes<textarea value={notes} onChange={(e) => setNotes(e.target.value)} maxLength={2000} rows={2} /></label>
+        {isAdmin && (
+          <div className="notice" style={{ marginTop: 10 }} data-testid="amend-promo">
+            <b>Missed a medicine on the supplier bill?</b> Add it — and correct or remove lines — without re-entering the invoice. Lines you do not touch keep their record and their stock.
+            <div className="formActions"><button type="button" onClick={() => setAmending(true)} disabled={saving} data-testid="open-amend">➕ Add medicines / amend items…</button></div>
+            <span className="muted">Save any changes to the notes or dates above first: this opens a separate step.</span>
+          </div>
+        )}
         <label style={{ display: "flex", gap: 6, alignItems: "center", fontWeight: 400, marginTop: 8 }}>
           <input type="checkbox" style={{ width: "auto" }} checked={editLines} onChange={(e) => setEditLines(e.target.checked)} data-testid="edit-lines" />
-          Correct the items (quantities, rates, VAT, batch) — only possible while nothing has been returned or paid later against this purchase, and the stock has not been sold
+          {isAdmin ? "Older method — replaces every line: correct" : "Correct"} the items (quantities, rates, VAT, batch) — only possible while nothing has been returned or paid later against this purchase, and the stock has not been sold
         </label>
         {editLines && (
           <div style={{ overflowX: "auto" }}>
@@ -90,6 +101,7 @@ export default function PurchaseEditModal({ purchase, onClose, onSaved }: { purc
           <button type="button" onClick={save} disabled={saving} data-testid="purchase-edit-save">{saving ? "Saving…" : "Save changes"}</button>
         </div>
       </div>
+      {amending && <PurchaseAmendModal stacked purchaseId={purchase.id} onClose={() => setAmending(false)} onDone={(m) => { setAmending(false); onSaved(m); }} />}
     </div>
   );
 }

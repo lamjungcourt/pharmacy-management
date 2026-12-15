@@ -225,3 +225,51 @@ nav a{display:flex;align-items:center}
 .importTable th,.importTable td{white-space:normal;padding:8px;vertical-align:top;font-size:14px}
 .importTable td.msg{min-width:220px;max-width:360px;overflow-wrap:anywhere}
 .importTable td .badge{white-space:nowrap}
+
+/* ---- RC3.2 purchase amendment: medicine picker + amendment dialog ---- */
+.picker{position:relative}
+.picker label{display:grid;gap:6px;font-weight:600}
+.pickerList{position:absolute;left:0;right:0;top:100%;z-index:70;margin:4px 0 0;padding:4px;list-style:none;background:white;border:1px solid #c7d7f5;border-radius:10px;box-shadow:0 12px 30px #0b1a3033;max-height:340px;overflow-y:auto}
+.pickerItem{padding:9px 11px;border-radius:7px;cursor:pointer;display:grid;gap:2px}
+.pickerItem[aria-selected="true"],.pickerItem:hover{background:#eef5ff}
+.pickerItem b{font-weight:600}
+.pickerMeta{display:flex;gap:10px;flex-wrap:wrap;font-size:12px;color:#667085}
+.pickerEmpty{padding:12px;color:#667085;font-size:14px}
+.modalBackdrop.stacked{z-index:60}
+.amendModal{max-width:1180px}
+.amendHead{display:flex;justify-content:space-between;gap:16px;align-items:flex-start;flex-wrap:wrap}
+.amendFacts{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin:12px 0}
+.amendFacts div{background:#f7faff;border:1px solid #e0eafc;border-radius:10px;padding:8px 12px}
+.amendFacts small{display:block;color:#667085}
+.amendFacts b{font-size:16px}
+.amendTable{font-size:13px}
+.amendTable th,.amendTable td{padding:7px 6px;vertical-align:top}
+.amendTable td.wrap,.amendTable td .muted{white-space:normal}
+.amendTable input{padding:6px 7px;min-width:0}
+.amendTable input.qty{width:74px}
+.amendTable input.date{width:138px}
+.amendTable tr.removedRow td{color:#98a2b3;text-decoration:line-through}
+.amendTable tr.removedRow td.keep{text-decoration:none}
+.amendTable tr.addedRow td{background:#f6fef9}
+.amendTable tr.changedRow td{background:#fffcf5}
+.amendTable td.num,.amendTable th.num{text-align:right}
+.deltaUp{color:#027a48;font-weight:600}
+.deltaDown{color:#b42318;font-weight:600}
+.amendSection{margin-top:18px}
+.amendSection h3{margin:0 0 8px;font-size:16px}
+.amendSection h3 .muted{font-weight:400}
+.amendBar{display:flex;gap:10px;justify-content:space-between;align-items:center;flex-wrap:wrap;margin-top:16px;position:sticky;bottom:0;background:white;padding:10px 0;border-top:1px solid #edf0f4}
+.amendBar .formActions{margin-top:0}
+.amendSteps{display:flex;gap:6px;margin:8px 0 0;padding:0;list-style:none;font-size:13px;color:#98a2b3}
+.amendSteps li{padding:3px 10px;border-radius:999px;background:#f2f4f7}
+.amendSteps li.on{background:#1769e0;color:white}
+.amendSteps li.done{background:#ecfdf3;color:#027a48}
+.chipBtn{background:#f2f4f7;color:#344054;border:1px solid #d0d5dd;padding:3px 9px;border-radius:999px;font-size:12px;font-weight:500;margin:2px 4px 0 0}
+.chipBtn:hover{background:#eef5ff}
+.fieldError{color:#b42318;font-size:12px;margin:3px 0 0;white-space:normal}
+.decisionList{margin:4px 0 0;padding-left:16px;font-size:12px;color:#475467;white-space:normal}
+.decisionList li.keep{color:#b54708}
+.ackBox{display:flex;gap:8px;align-items:flex-start;background:#fffaeb;border:1px solid #fedf89;border-radius:10px;padding:10px 12px;margin-top:10px}
+.ackBox input{width:auto;margin-top:3px}
+.ackBox.ok{background:#ecfdf3;border-color:#a6f4c5}
+@media(max-width:900px){.amendFacts{grid-template-columns:1fr 1fr}}

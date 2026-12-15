@@ -1,5 +1,7 @@
 "use client";
 import PurchaseEditModal from "@/components/PurchaseEditModal";
+import PurchaseAmendModal from "@/components/PurchaseAmendModal";
+import { useIsPharmacyAdmin } from "@/components/useIsPharmacyAdmin";
 import { useCallback, useEffect, useState, use } from "react";
 import Link from "next/link";
 import SupplierPaymentModal, { type PaymentResult } from "@/components/SupplierPaymentModal";
@@ -48,6 +50,8 @@ export default function PurchaseDetail({ params }: { params: Promise<{ id: strin
   const [paying, setPaying] = useState(false);
   const [voiding, setVoiding] = useState(false);
   const [editing, setEditing] = useState(false);
+  const [amending, setAmending] = useState(false);
+  const isAdmin = useIsPharmacyAdmin();
 
   const load = useCallback(() => {
     fetch(`/api/purchases/${id}`)
@@ -98,11 +102,13 @@ export default function PurchaseDetail({ params }: { params: Promise<{ id: strin
       <div className="noprint invoiceToolbar">
         <Link href="/purchases" className="ghost" style={{ padding: "9px 14px", borderRadius: 8, textDecoration: "none" }}>← Purchases</Link>
         {!cancelled && purchase.supplier && due > 0 && <button className="ghost" onClick={() => setPaying(true)}>💵 Record payment</button>}
+        {!cancelled && isAdmin && <button className="ghost" onClick={() => { setMsg(""); setAmending(true); }} data-testid="amend-purchase">➕ Add medicines</button>}
         {!cancelled && <button className="ghost" onClick={() => { setMsg(""); setEditing(true); }} data-testid="edit-purchase">✏️ Edit purchase</button>}
         {!cancelled && <button className="ghost danger" onClick={() => setVoiding(true)}>Void purchase</button>}
         <button onClick={() => window.print()}>🖨️ Print</button>
       </div>
       {msg && <p className="notice noprint">{msg}</p>}
+      {amending && <PurchaseAmendModal purchaseId={purchase.id} onClose={() => setAmending(false)} onDone={(m) => { setAmending(false); setMsg(m); load(); }} />}
       {editing && <PurchaseEditModal purchase={purchase as any} onClose={() => setEditing(false)} onSaved={(m) => { setEditing(false); setMsg(m); load(); }} />}
       {cancelled && (
         <p className="notice error">
